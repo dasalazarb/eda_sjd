@@ -36,6 +36,18 @@ OUTPUT_COLUMNS = [
     "analytic_role",
     "semantic_mapping_status",
     "lab_date",
+    "lab_date_source",
+    "lab_date_type",
+    "lab_date_is_fallback",
+    "lab_date_primary_source",
+    "lab_date_primary_valid",
+    "lab_collection_date",
+    "lab_specimen_date",
+    "lab_result_date",
+    "lab_reported_date",
+    "lab_date_candidates_disagree",
+    "lab_result_before_collection",
+    "lab_report_before_collection",
     "result_raw",
     "result_numeric",
     "result_numeric_exact",
@@ -862,23 +874,133 @@ def load_reference(path: Path, require_complete: bool = True) -> pd.DataFrame:
     return reference
 
 
+LAB_DATE_TYPES = {
+    "Collected Date Time": "collection",
+    "Collected Date": "collection",
+    "Specimen Date Time": "specimen",
+    "Result Date": "result",
+    "Reported Date Time": "reported",
+    "lab_date": "unknown",
+}
+
+
+def _parse_calendar_dates(values: pd.Series) -> pd.Series:
+    """Parse mixed date formats independently of pandas' inferred column format.
+
+    Preserve the source calendar day for timestamps with offsets; do not treat
+    bare numeric values as Unix timestamps or Excel serial dates.
+    """
+    def parse(value):
+        if pd.isna(value):
+            return pd.NaT
+        if isinstance(value, (int, float)) or re.fullmatch(r"[+-]?\d+(?:\.\d+)?", str(value).strip()):
+            return pd.NaT
+        try:
+            stamp = pd.to_datetime(value, errors="coerce")
+            if pd.isna(stamp):
+                return pd.NaT
+            stamp = pd.Timestamp(stamp)
+            if stamp.tzinfo is not None:
+                stamp = stamp.tz_localize(None)
+            return stamp.normalize()
+        except (ValueError, TypeError, OverflowError):
+            return pd.NaT
+
+    # Parse each distinct raw value once for efficiency and mixed-format safety.
+    strings = values.astype("string")
+    lookup = {value: parse(value) for value in strings.dropna().unique()}
+    return pd.to_datetime(strings.map(lookup), errors="coerce")
+
+
+def resolve_lab_dates(raw: pd.DataFrame) -> pd.DataFrame:
+    """Choose the first valid date per observation and retain date provenance."""
+    dates = pd.DataFrame(index=raw.index)
+    dates["lab_date"] = pd.Series(pd.NaT, index=raw.index, dtype="datetime64[ns]")
+    dates["lab_date_source"] = pd.Series(pd.NA, index=raw.index, dtype="string")
+    dates["lab_date_type"] = pd.Series(pd.NA, index=raw.index, dtype="string")
+    for name in ("lab_collection_date", "lab_specimen_date", "lab_result_date", "lab_reported_date"):
+        dates[name] = pd.Series(pd.NaT, index=raw.index, dtype="datetime64[ns]")
+    primary = _resolve(raw.columns, COLUMN_ALIASES["lab_date"])
+    dates["lab_date_primary_source"] = pd.Series(primary, index=raw.index, dtype="string")
+    dates["lab_date_primary_valid"] = False
+    parsed = {}
+    for alias in COLUMN_ALIASES["lab_date"]:
+        source = _resolve(raw.columns, [alias])
+        if source is None:
+            continue
+        candidate = _parse_calendar_dates(raw[source])
+        parsed[alias] = candidate
+        if source == primary:
+            dates["lab_date_primary_valid"] = candidate.notna()
+        kind = LAB_DATE_TYPES[alias]
+        if kind != "unknown":
+            field = f"lab_{kind}_date"
+            dates[field] = dates[field].combine_first(candidate)
+        use = dates["lab_date"].isna() & candidate.notna()
+        dates.loc[use, "lab_date"] = candidate.loc[use]
+        dates.loc[use, "lab_date_source"] = source
+        dates.loc[use, "lab_date_type"] = kind
+    dates["lab_date_is_fallback"] = (
+        dates["lab_date"].notna() & ~dates["lab_date_primary_valid"]
+    )
+    candidates = pd.DataFrame(parsed, index=raw.index)
+    dates["lab_date_candidates_disagree"] = candidates.nunique(axis=1).gt(1)
+    collection = dates["lab_collection_date"].combine_first(dates["lab_specimen_date"])
+    dates["lab_result_before_collection"] = dates["lab_result_date"].lt(collection)
+    dates["lab_report_before_collection"] = dates["lab_reported_date"].lt(collection)
+    return dates
+
+
+def build_lab_date_resolution_qc(labs: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate date provenance and matching coverage without patient identifiers."""
+    frame = labs.assign(
+        _valid_date=labs["lab_date"].notna(),
+        _matched=labs["matched_clinical_episode_id"].notna(),
+        _recovered_match=labs["lab_date_is_fallback"] & labs["matched_clinical_episode_id"].notna(),
+        _missing_date=labs["lab_date"].isna(),
+        _extended=labs["episode_match_method"].eq("extended_180d"),
+    )
+    return (
+        frame.groupby(
+            ["source_protocol", "source_file", "lab_date_primary_source",
+             "lab_date_source", "lab_date_type"], dropna=False
+        ).agg(
+            n_records=("lab_date", "size"),
+            n_primary_valid=("lab_date_primary_valid", "sum"),
+            n_valid_dates=("_valid_date", "sum"),
+            n_fallback_dates=("lab_date_is_fallback", "sum"),
+            n_missing_dates=("_missing_date", "sum"),
+            n_candidates_disagree=("lab_date_candidates_disagree", "sum"),
+            n_result_before_collection=("lab_result_before_collection", "sum"),
+            n_report_before_collection=("lab_report_before_collection", "sum"),
+            n_matched=("_matched", "sum"),
+            n_matched_with_recovered_date=("_recovered_match", "sum"),
+            n_extended_matches=("_extended", "sum"),
+        ).reset_index()
+    )
+
+
 def normalize_lab_records(
     raw: pd.DataFrame, source_file: str = "", source_protocol: str = ""
 ) -> pd.DataFrame:
     """Normalize a BTRIS Lab extract without discarding raw observations."""
     out = pd.DataFrame(index=raw.index)
     for target, aliases in COLUMN_ALIASES.items():
+        if target == "lab_date":
+            continue
         source = _resolve(raw.columns, aliases)
         out[target] = raw[source] if source else pd.NA
+    out = pd.concat([out, resolve_lab_dates(raw)], axis=1)
     missing = [
         name
-        for name in ("patient_id", "order_name", "lab_date")
+        for name in ("patient_id", "order_name")
         if out[name].isna().all()
     ]
+    if _resolve(raw.columns, COLUMN_ALIASES["lab_date"]) is None:
+        missing.append("lab_date")
     if missing:
         raise KeyError(f"Lab extract lacks required fields: {missing}")
     out["patient_id"] = _normalize_patient_id(out["patient_id"])
-    out["lab_date"] = pd.to_datetime(out["lab_date"], errors="coerce").dt.normalize()
     out["result_raw"] = out["result_raw"].astype("string")
     parsed_results = out["result_raw"].map(parse_numeric_result)
     out["result_numeric_exact"] = pd.to_numeric(
@@ -2067,6 +2189,13 @@ def main() -> None:
             "percent": counts.values / len(labs) * 100 if len(labs) else 0,
         }
     ).to_csv(config.report_dir / "20_lab_episode_match_summary.csv", index=False)
+    date_qc = build_lab_date_resolution_qc(labs)
+    date_qc.to_csv(config.report_dir / "20_lab_date_resolution_qc.csv", index=False)
+    logger.info("Lab date resolution: primary valid=%d, fallback=%d, missing=%d, matched with fallback=%d",
+                int(labs["lab_date_primary_valid"].sum()),
+                int(labs["lab_date_is_fallback"].sum()),
+                int(labs["lab_date"].isna().sum()),
+                int((labs["lab_date_is_fallback"] & labs["matched_clinical_episode_id"].notna()).sum()))
     baseline_qc = build_baseline_context_qc(labs)
     baseline_qc.to_csv(
         config.report_dir / "20_lab_baseline_context_qc.csv", index=False
