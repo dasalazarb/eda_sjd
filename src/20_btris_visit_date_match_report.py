@@ -19,6 +19,7 @@ from common import ANALYTIC_DIR, INTERMEDIATE_DIR, REPORTS_DIR, setup_logger
 
 EXPECTED_PAIR_COUNT = 256
 ANCHOR_MATCH_DAYS = 10
+OPTIONAL_LAB_MATCH_DAYS = 180
 OUTPUT_COLUMNS = [
     "patient_id",
     "has_clinical_baseline",
@@ -1146,6 +1147,72 @@ def attach_clinical_context(
     ), pd.DataFrame(ambiguous_rows)
 
 
+
+def recover_optional_episode_labs(labs: pd.DataFrame, spine: pd.DataFrame,
+                                  max_days: int = OPTIONAL_LAB_MATCH_DAYS) -> pd.DataFrame:
+    """Recover unassigned observations for missing patient/episode/analyte cells.
+
+    Preserve every original match (including ambiguous records), never duplicate
+    a source observation, and leave the authoritative episode spine unchanged.
+    Multiple candidates may populate the same missing cell; Step 01 chooses the
+    representative. Equidistant episode anchors remain unassigned.
+    """
+    out = labs.copy()
+    if max_days < 0 or max_days > OPTIONAL_LAB_MATCH_DAYS:
+        raise ValueError("Optional lab window must be between 0 and 180 days")
+    if not max_days or out.empty:
+        return out
+    episodes = spine.copy()
+    patient_source = _resolve(episodes.columns, ["patient_id", "ids__patient_record_number"])
+    episodes["patient_id"] = _normalize_patient_id(episodes[patient_source])
+    episodes["clinical_anchor_date"] = pd.to_datetime(
+        episodes["clinical_anchor_date"], errors="coerce").dt.normalize()
+    if "clinical_visit" in episodes:
+        episodes = episodes.loc[episodes["clinical_visit"].eq(True)]
+    episodes = episodes.dropna(subset=["clinical_anchor_date", "clinical_episode_id"])
+    by_patient = {p: g for p, g in episodes.groupby("patient_id", sort=False)}
+
+    def slug(value):
+        return "" if pd.isna(value) else re.sub(r"[^a-z0-9]+", "_", str(value).strip().lower()).strip("_")
+
+    def identity(row):
+        canonical = row.get("canonical_analyte")
+        if pd.notna(canonical):
+            return str(canonical)
+        order, cluster = slug(row.get("order_name_original")), slug(row.get("cluster_name_original"))
+        return f"{order}__{cluster}" if order and cluster else None
+
+    identities = out.apply(identity, axis=1)
+    valid = out["result_valid_for_analysis"].eq(True) & identities.notna()
+    occupied = set(zip(out.loc[valid & out["matched_clinical_episode_id"].notna(), "patient_id"],
+                       out.loc[valid & out["matched_clinical_episode_id"].notna(), "matched_clinical_episode_id"],
+                       identities.loc[valid & out["matched_clinical_episode_id"].notna()]))
+    optional = valid & out["episode_match_method"].eq("no_episode_match")
+    optional &= out["matched_clinical_episode_id"].isna() & ~out["episode_match_ambiguous"].fillna(False)
+    for idx, row in out.loc[optional].iterrows():
+        date = pd.to_datetime(row["lab_date"], errors="coerce")
+        pool = by_patient.get(row["patient_id"])
+        if pool is None or pd.isna(date):
+            continue
+        delta = (date.normalize() - pool["clinical_anchor_date"]).dt.days
+        # Do not borrow records for an analyte already represented by a strict match.
+        missing = ~pool["clinical_episode_id"].map(
+            lambda episode: (row["patient_id"], episode, identities.at[idx]) in occupied)
+        eligible = missing & delta.abs().le(max_days)
+        if not eligible.any():
+            continue
+        nearest = delta.loc[eligible].abs()
+        winners = nearest.index[nearest.eq(nearest.min())]
+        if len(winners) != 1:
+            continue
+        winner = pool.loc[winners[0]]
+        out.at[idx, "matched_clinical_episode_id"] = winner["clinical_episode_id"]
+        out.at[idx, "matched_clinical_anchor_date"] = winner["clinical_anchor_date"]
+        out.at[idx, "days_from_clinical_anchor"] = int(delta.loc[winners[0]])
+        out.at[idx, "episode_match_method"] = "extended_180d"
+    return out
+
+
 def build_cluster_coverage(labs: pd.DataFrame, reference: pd.DataFrame) -> pd.DataFrame:
     """Build expected-pair coverage plus observed unexpected-pair rows."""
     order_column = (
@@ -1909,6 +1976,7 @@ def main() -> None:
     labs_input, schema_qc, field_resolution_qc = _read_lab_files(config.btris_root)
     annotated = annotate_expected_pairs(labs_input, reference)
     labs, ambiguous = attach_clinical_context(annotated, spine)
+    labs = recover_optional_episode_labs(labs, spine)
     coverage = build_cluster_coverage(labs, reference)
     alias_qc = build_alias_qc(labs)
     semantic_qc = build_semantic_mapping_qc(labs)
@@ -1985,6 +2053,7 @@ def main() -> None:
             [
                 "inside_episode_window",
                 "closest_anchor_le10d",
+                "extended_180d",
                 "no_episode_match",
                 "ambiguous",
             ],
