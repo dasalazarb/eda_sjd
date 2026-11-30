@@ -663,3 +663,33 @@ def test_semantic_annotation_does_not_change_episode_matching_counts() -> None:
         before["episode_match_method"].value_counts().to_dict()
         == after["episode_match_method"].value_counts().to_dict()
     )
+
+
+def test_lab_dates_resolve_per_record_with_provenance():
+    raw = _raw(["2020-01-01 12:00", None, "invalid", None, None, None])
+    raw["Collected Date"] = [None, "01/02/2020", None, None, None, None]
+    raw["Specimen Date Time"] = [None, None, "2020-01-03", None, None, None]
+    raw["Result Date"] = ["2020-01-02", None, None, "2020-01-04", None, None]
+    raw["Reported Date Time"] = [None, None, None, None, "2020-01-05", None]
+    out = btris.normalize_lab_records(raw)
+    assert out["lab_date"].iloc[:5].tolist() == list(pd.date_range("2020-01-01", periods=5))
+    assert pd.isna(out["lab_date"].iloc[5])
+    assert out["lab_date_source"].iloc[:5].tolist() == [
+        "Collected Date Time", "Collected Date", "Specimen Date Time",
+        "Result Date", "Reported Date Time",
+    ]
+    assert out["lab_date_is_fallback"].tolist() == [False, True, True, True, True, False]
+    assert out["lab_date_primary_valid"].tolist() == [True, False, False, False, False, False]
+    assert out["lab_date_candidates_disagree"].tolist() == [True, False, False, False, False, False]
+
+
+def test_lab_dates_retain_undated_records_and_flag_chronology():
+    raw = _raw([None, "2020-01-03"])
+    raw["Result Date"] = [None, "2020-01-02"]
+    out = btris.normalize_lab_records(raw)
+    assert len(out) == 2
+    assert pd.isna(out.loc[0, "lab_date"])
+    assert bool(out.loc[1, "lab_result_before_collection"])
+    assert out.loc[1, "lab_date"] == pd.Timestamp("2020-01-03")
+    missing = btris.normalize_lab_records(_raw([None, "invalid"]))
+    assert missing["lab_date"].isna().all()
