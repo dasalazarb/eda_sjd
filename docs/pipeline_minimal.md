@@ -48,8 +48,12 @@ reemplaza los ejemplos por los valores originales revisados; el archivo local
 está excluido de Git y debe mantenerse en el entorno autorizado.
 
 La combinación de `ids__patient_record_number`, `ids__interval_name` e
-`ids__visit_date` (YYYY-MM-DD) debe identificar exactamente una fila en el
-conjunto de ambos protocolos. Usa el identificador textual tal como queda en
+`ids__visit_date` debe identificar exactamente una fila por fecha en el
+conjunto de ambos protocolos. Este último campo admite una fecha YYYY-MM-DD
+como string o una lista no vacía de fechas distintas en ese mismo formato.
+Cada fecha recibe el mismo `correct_value` y se audita por separado. Si una
+fecha no tiene coincidencia única o se repite un destino entre entradas,
+se rechaza todo el lote. El resumen distingue entradas JSON de celdas solicitadas. Usa el identificador textual tal como queda en
 ingest, preservando ceros iniciales, y el intervalo anterior al renombrado de
 15D. Los selectores de todas las correcciones se resuelven contra los datos
 sin editar. `variable_to_fix` debe ser un campo fuente existente, no un

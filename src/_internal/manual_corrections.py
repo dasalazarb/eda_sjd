@@ -103,23 +103,29 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
             patient, interval, visit = (item[key] for key in KEYS)
             if not isinstance(patient, str) or not patient or not isinstance(interval, str) or not interval:
                 raise ValueError("Patient and original interval must be nonempty strings")
-            visit = _date(visit)
+            dates = visit if isinstance(visit, list) else [visit]
+            if not dates:
+                raise ValueError("Visit date list cannot be empty")
+            dates = [_date(day) for day in dates]
+            if len(set(dates)) != len(dates):
+                raise ValueError("Duplicate visit date")
             name = item["variable_to_fix"]
             reason = item.get("reason", "")
             if not isinstance(reason, str) or not isinstance(name, str) or "__" not in name or name == KEYS[0]:
                 raise ValueError("Expected an existing source field; patient identity is protected")
-            matches = [(i, idx) for i, (p, v, d) in enumerate(selectors)
-                       for idx in p.index[(p.eq(patient) & v.eq(interval) & d.eq(visit)).fillna(False)]]
-            if len(matches) != 1:
-                raise ValueError(f"Expected exactly one source row across both protocols; found {len(matches)}")
-            i, idx = matches[0]
-            if name not in frames[i].columns:
-                raise ValueError("Target source column does not exist in the matched workbook")
-            if (i, idx, name) in seen:
-                raise ValueError("Duplicate correction target")
-            value = _value(item["correct_value"], frames[i][name], name)
-            seen.add((i, idx, name))
-            edits.append((n, i, idx, name, value, reason))
+            for visit in dates:
+                matches = [(i, idx) for i, (p, v, d) in enumerate(selectors)
+                           for idx in p.index[(p.eq(patient) & v.eq(interval) & d.eq(visit)).fillna(False)]]
+                if len(matches) != 1:
+                    raise ValueError(f"Expected exactly one source row across both protocols; found {len(matches)}")
+                i, idx = matches[0]
+                if name not in frames[i].columns:
+                    raise ValueError("Target source column does not exist in the matched workbook")
+                if (i, idx, name) in seen:
+                    raise ValueError("Duplicate correction target")
+                value = _value(item["correct_value"], frames[i][name], name)
+                seen.add((i, idx, name))
+                edits.append((n, i, idx, name, value, reason))
         except (ValueError, TypeError, OverflowError):
             # Do not include source values or patient identifiers in scheduler logs.
             raise ValueError(f"Invalid manual correction #{n}; check fields, types and unique source match") from None

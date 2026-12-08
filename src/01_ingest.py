@@ -163,6 +163,7 @@ def _run(summary: ExecutionSummary) -> None:
     df15 = relabel_15d_optional_evaluations(df15, logger)
     summary.results.update(
         manual_corrections_requested=len(corrections),
+        manual_correction_cells_requested=len(audit),
         manual_corrections_applied=int(audit["status"].eq("APPLIED").sum()),
         manual_corrections_unchanged=int(audit["status"].eq("UNCHANGED").sum()),
     )

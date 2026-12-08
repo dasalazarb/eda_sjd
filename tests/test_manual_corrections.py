@@ -62,3 +62,69 @@ def test_absent_empty_and_invalid_json(tmp_path: Path):
     path.write_text('{"corrections": [], "corrections": []}')
     with pytest.raises(ValueError):
         load_corrections(path)
+
+
+def multiple_dates():
+    a = source("11D")
+    b = source("15D")
+    b["ids__visit_date"] = "2020-01-16 09:00:00"
+    return a, b
+
+
+def test_multiple_dates_across_protocols():
+    a, b = multiple_dates()
+    x, y, audit = apply_manual_corrections(a, b, [
+        edit("esspri_questionnaire__dryness", 4,
+             ids__visit_date=["2020-01-15", "2020-01-16"])
+    ])
+    assert x["esspri_questionnaire__dryness"].tolist() == [4]
+    assert y["esspri_questionnaire__dryness"].tolist() == [4]
+    assert audit.correction_number.tolist() == [1, 1]
+    assert audit.source_protocol.tolist() == ["11D", "15D"]
+    assert audit.status.tolist() == ["APPLIED", "APPLIED"]
+    assert a["esspri_questionnaire__dryness"].tolist() == [7]
+    assert b["esspri_questionnaire__dryness"].tolist() == [7]
+
+
+def test_multiple_dates_within_protocol_and_null():
+    a, b = multiple_dates()
+    second = a.copy()
+    second["ids__visit_date"] = "2020-01-17"
+    second["row_id_raw"] = "11D_0000001"
+    a = pd.concat([a, second], ignore_index=True)
+    x, y, audit = apply_manual_corrections(a, b, [
+        edit("esspri_questionnaire__dryness", None,
+             ids__visit_date=["2020-01-15", "2020-01-17"])
+    ])
+    assert x["esspri_questionnaire__dryness"].isna().all()
+    pd.testing.assert_frame_equal(y, b)
+    assert len(audit) == 2
+
+
+@pytest.mark.parametrize("dates", [[], ["2020-01-15", "2020-01-15"],
+    ["2020-01-15", "2020-01-18"], ["2020-01-15", "invalid"],
+    ["2020-01-15", None]])
+def test_invalid_date_list_rejects_entire_batch(dates):
+    a, b = multiple_dates()
+    before_a, before_b = a.copy(), b.copy()
+    with pytest.raises(ValueError, match="correction #1"):
+        apply_manual_corrections(a, b, [edit(ids__visit_date=dates)])
+    pd.testing.assert_frame_equal(a, before_a)
+    pd.testing.assert_frame_equal(b, before_b)
+
+
+def test_ambiguous_date_in_list_rejects_entire_batch():
+    a, b = multiple_dates()
+    a = pd.concat([a, b], ignore_index=True)
+    with pytest.raises(ValueError, match="correction #1"):
+        apply_manual_corrections(a, b, [
+            edit(ids__visit_date=["2020-01-15", "2020-01-16"])
+        ])
+
+
+def test_overlapping_date_list_and_single_date_rejected():
+    a, b = multiple_dates()
+    with pytest.raises(ValueError, match="correction #2"):
+        apply_manual_corrections(a, b, [
+            edit(ids__visit_date=["2020-01-15", "2020-01-16"]), edit()
+        ])
