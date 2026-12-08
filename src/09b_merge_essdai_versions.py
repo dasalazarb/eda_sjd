@@ -8,8 +8,17 @@ import re
 import pandas as pd
 
 from common import (
-    ANALYTIC_DIR, QC_DIR, TABLES_DIR, print_kv, print_script_overview,
-    print_step, script_output_dir, setup_logger,
+    ANALYTIC_DIR,
+    QC_DIR,
+    TABLES_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
+    print_kv,
+    print_script_overview,
+    print_step,
+    script_output_dir,
+    write_frame,
 )
 
 ESSDAI_PREFIX_LEGACY = "essdai-_r__"
@@ -560,7 +569,12 @@ def _renumber_remaining_15d_optional(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def run(config: MergeConfig) -> None:
-    logger = setup_logger("09b_merge_essdai_versions")
+    with execution(__file__) as summary:
+        _run(config, summary)
+
+
+def _run(config: MergeConfig, summary: ExecutionSummary) -> None:
+    logger = summary.logger
     print_script_overview(
         "09b_merge_essdai_versions.py",
         "Merge ESSDAI legacy/canonical columns by suffix and export both parquet+csv.",
@@ -595,28 +609,25 @@ def run(config: MergeConfig) -> None:
 
     print_step(8, "Drop fully empty columns and write report")
     merged, dropped_empty_columns = _drop_fully_empty_columns(merged)
-    config.output_base.parent.mkdir(parents=True, exist_ok=True)
     qc_dir = script_output_dir(QC_DIR, __file__)
     tables_dir = script_output_dir(TABLES_DIR, __file__)
-    empty_cols_report_path = qc_dir / f"{config.output_base.name}_dropped_empty_columns.csv"
-    empty_cols_report_path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"column_name": dropped_empty_columns}).to_csv(empty_cols_report_path, index=False)
-    optional_overlap_report_path = (
-        qc_dir / f"{config.output_base.name}_collapsed_15d_optional_value_overlap_report.xlsx"
-    )
-    collapsed_optional_overlap_report.to_excel(optional_overlap_report_path, index=False)
-    sjogrens_class_cohort_report_path = (
-        tables_dir / f"{config.output_base.name}_sjogrens_class_patient_cohorts.csv"
-    )
-    sjogrens_class_cohort_report_path.parent.mkdir(parents=True, exist_ok=True)
-    sjogrens_class_patient_cohorts.to_csv(sjogrens_class_cohort_report_path, index=False)
+    stem = config.output_base.name
+    empty_cols_report_path = qc_dir / f"{stem}_dropped_empty_columns.csv"
+    optional_overlap_report_path = qc_dir / f"{stem}_collapsed_15d_optional_value_overlap_report.xlsx"
+    sjogrens_class_cohort_report_path = tables_dir / f"{stem}_sjogrens_class_patient_cohorts.csv"
 
     print_step(9, "Save outputs")
     parquet_path = config.output_base.with_suffix(".parquet")
     csv_path = config.output_base.with_suffix(".csv")
-    merged.to_parquet(parquet_path, index=False)
-    merged.to_csv(csv_path, index=False)
+    with OutputBatch() as files:
+        write_frame(pd.DataFrame({"column_name": dropped_empty_columns}), empty_cols_report_path, batch=files)
+        write_frame(collapsed_optional_overlap_report, optional_overlap_report_path, format="xlsx", batch=files)
+        write_frame(sjogrens_class_patient_cohorts, sjogrens_class_cohort_report_path, "tables", batch=files)
+        write_frame(merged, parquet_path, "datasets", format="parquet", batch=files)
+        write_frame(merged, csv_path, "datasets", batch=files)
+        files.publish()
 
+    summary.counts.update(patients=len(sjogrens_class_patient_cohorts), records=len(merged), variables=len(merged.columns))
     logger.info("Saved merged dataset parquet: %s", parquet_path)
     logger.info("Saved merged dataset csv: %s", csv_path)
     logger.info("Saved empty-column drop report csv: %s", empty_cols_report_path)

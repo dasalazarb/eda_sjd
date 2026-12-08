@@ -5,22 +5,23 @@ from pathlib import Path
 import pandas as pd
 
 from common import (
-    TABLES_DIR,
-    RAW_DIR,
     INTERMEDIATE_DIR,
+    RAW_DIR,
+    TABLES_DIR,
     build_group_prefixed_columns,
     build_targeted_eda_sheets,
     drop_sensitive_name_columns,
+    execution,
+    ExecutionSummary,
+    merge_sheet_dicts,
     parse_datetime_columns,
     print_kv,
     print_script_overview,
     print_step,
     replace_empty_with_nan,
-    merge_sheet_dicts,
     save_parquet_and_csv,
-    setup_logger,
-    standardize_columns,
     script_output_dir,
+    standardize_columns,
     write_eda_sheets_xlsx,
 )
 
@@ -133,7 +134,12 @@ def resolve_raw_path(candidates: list[str]) -> Path:
 
 
 def main() -> None:
-    logger = setup_logger("01_ingest")
+    with execution(__file__) as summary:
+        _run(summary)
+
+
+def _run(summary: ExecutionSummary) -> None:
+    logger = summary.logger
 
     print_script_overview(
         "01_ingest.py",
@@ -152,6 +158,7 @@ def main() -> None:
     save_parquet_and_csv(df11, INTERMEDIATE_DIR / "11d_raw_enriched", logger)
     save_parquet_and_csv(df15, INTERMEDIATE_DIR / "15d_raw_enriched", logger)
 
+    summary.counts.update(visits=len(df11) + len(df15))
     print_step(3, "Print ingest metrics for traceability")
     print_kv(
         "Ingest summary",

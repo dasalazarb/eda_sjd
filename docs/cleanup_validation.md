@@ -923,3 +923,6 @@ leukopenia_postbaseline_rescue: bool
 ```
 
 </details>
+
+
+La reorganización posterior de resultados y la validación contra las revisiones de diciembre de 2026 se registran en [output_reorganization.md](output_reorganization.md).

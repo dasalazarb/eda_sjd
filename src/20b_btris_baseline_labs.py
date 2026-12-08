@@ -19,7 +19,16 @@ from typing import Any, Mapping
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, QC_DIR, script_output_dir, setup_logger
+from common import (
+    ANALYTIC_DIR,
+    QC_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
+    record_output,
+    script_output_dir,
+    write_frame,
+)
 
 LAB_INPUT = ANALYTIC_DIR / "BTRIS" / "20_btris_lab_records_long.parquet"
 SPINE_INPUT = ANALYTIC_DIR / "clinical_episode_spine_sjd.parquet"
@@ -1705,8 +1714,13 @@ def run(
     wide_path: Path = WIDE_OUTPUT,
     qc_dir: Path = QC_DIR,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Run baseline-lab derivation and write outputs before failing hard QC."""
-    logger = setup_logger("20b_btris_baseline_labs")
+    """Run baseline-lab derivation and publish only after hard QC passes."""
+    with execution(__file__) as summary:
+        return _run(lab_path, spine_path, long_path, wide_path, qc_dir, summary)
+
+
+def _run(lab_path: Path, spine_path: Path, long_path: Path, wide_path: Path, qc_dir: Path, run_summary: ExecutionSummary) -> tuple[pd.DataFrame, pd.DataFrame]:
+    logger = run_summary.logger
     labs = pd.read_parquet(lab_path)
     episode_spine = pd.read_parquet(spine_path)
     patient_spine = build_patient_baseline_frame(episode_spine)
@@ -1714,15 +1728,24 @@ def run(
     long = derive_long(labs, patient_spine)
     wide = derive_wide(long, patient_spine)
     reports, hard_qc = build_qc(long, wide, labs, patient_spine, mismatches)
-    long_path.parent.mkdir(parents=True, exist_ok=True)
-    qc_dir.mkdir(parents=True, exist_ok=True)
-    long.to_parquet(long_path, index=False)
-    wide.to_parquet(wide_path, index=False)
-    for filename, report in reports.items():
-        report.to_csv(qc_dir / filename, index=False)
-    reports["20b_core_input_evidence_qc.csv"].to_csv(
-        qc_dir / "20_core_interpretation_evidence_qc.csv", index=False
+    violations = int(hard_qc["n_violations"].sum())
+    run_summary.counts.update(
+        patients=len(patient_spine), records=len(labs), variables=long["baseline_feature"].nunique(),
     )
+    run_summary.results["Hard QC violations"] = violations
+    logger.info("Hard QC violations=%d", violations)
+    if violations:
+        failed_qc = write_frame(hard_qc, qc_dir / "failed_qc.csv")
+        record_output(failed_qc, "QC", "failed diagnostic")
+        raise RuntimeError(f"20b hard QC failed with {violations} violations. FAILED: {failed_qc}")
+
+    with OutputBatch() as files:
+        write_frame(long, long_path, "datasets", format="parquet", batch=files)
+        write_frame(wide, wide_path, "datasets", format="parquet", batch=files)
+        for filename, report in reports.items():
+            write_frame(report, qc_dir / filename, batch=files)
+        files.publish()
+
     summary = reports["20b_baseline_lab_selection_summary.csv"]
     logger.info(
         "Patients spine=%d eligible=%d any_BTRIS=%d",
@@ -1750,12 +1773,6 @@ def run(
         evidence.at["complement_c4", "pct_reference_low_nonmissing"],
         evidence.at["wbc", "pct_reference_low_nonmissing"],
     )
-    violations = int(hard_qc["n_violations"].sum())
-    logger.info("Hard QC violations=%d", violations)
-    if violations:
-        raise RuntimeError(
-            f"20b hard QC failed with {violations} violations; QC files were written"
-        )
     return long, wide
 
 

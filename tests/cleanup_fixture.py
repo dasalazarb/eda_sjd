@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -134,6 +135,88 @@ RELOCATED_QC = {
 }
 
 
+QC_FOLDERS = {
+    "reports/clinical_episode_map": "08c_build_clinical_episode_map",
+    "reports/clinical_episode_collapse": "09c_clinical_episode_collapse",
+    "reports/clinical_episode_finalize": "09d_finalize_clinical_episode_dataset",
+    "reports/clinical_baseline": "10_clinical_baseline_qc",
+    "reports/clinical_episode_spine": "11_build_clinical_episode_spine",
+    "reports/btris_labs": "20_btris_visit_date_match_report",
+    "reports/btris_labs/20b": "20b_btris_baseline_labs",
+    "reports/btris_labs/20c": "20c_btris_lab_rule_harmonization",
+}
+QC_LOOSE_FILES = {
+    "09_interval_collapse_audit": (
+        "interval_collapse_repeated_groups.csv",
+        "interval_collapse_window_stats.csv",
+        "interval_collapse_window_summary.csv",
+        "interval_collapse_variable_audit.csv",
+        "interval_collapse_conflict_examples.csv",
+        "09_same_date_interval_merge_report.csv",
+    ),
+    "19_filter_btris_patients": (
+        "btris_patient_filter_report.csv",
+        "btris_patient_coverage_qc.csv",
+        "btris_patient_coverage_detail.csv",
+    ),
+}
+STEP20_ALIAS = "20_core_interpretation_evidence_qc.csv"
+INTERVAL_PRODUCT = "visits_long_collapsed_by_interval_codebook_corrected"
+
+
+def compare_relocated_outputs(
+    baseline: Path, candidate: Path, reference_step20: Path | None,
+) -> int:
+    """Compare the existing QC and figure by producer path in the synthetic copy."""
+    pairs = {}
+    for previous_dir, producer in QC_FOLDERS.items():
+        for old in (baseline / previous_dir).iterdir():
+            if old.suffix in {".csv", ".parquet"}:
+                if producer == "20_btris_visit_date_match_report" and old.name == STEP20_ALIAS:
+                    # The old orchestration overwrote 20's artifact with 20b's alias.
+                    if reference_step20 is None:
+                        continue
+                    old = reference_step20 / old.name
+                pairs[old] = candidate / "outputs/qc" / producer / old.name
+
+    for producer, files in QC_LOOSE_FILES.items():
+        for name in files:
+            pairs[baseline / "reports" / name] = candidate / "outputs/qc" / producer / name
+    for category, suffix in (
+        ("qc", "dropped_empty_columns.csv"),
+        ("qc", "collapsed_15d_optional_value_overlap_report.xlsx"),
+        ("tables", "sjogrens_class_patient_cohorts.csv"),
+    ):
+        name = f"{INTERVAL_PRODUCT}_{suffix}"
+        pairs[baseline / "data_analytic" / name] = (
+            candidate / "outputs" / category / "09b_merge_essdai_versions" / name
+        )
+
+    for old, new in pairs.items():
+        if old.read_bytes() == new.read_bytes():
+            continue
+        if new.suffix == ".xlsx":
+            read = pd.read_excel
+        elif new.suffix == ".parquet":
+            read = pd.read_parquet
+        else:
+            read = pd.read_csv
+        original, updated = read(old), read(new)
+        for frame, root in ((original, baseline), (updated, candidate)):
+            for column in ("source_file", "source_files", "source_path", "output_path"):
+                if column in frame and frame[column].dtype.kind in ("O", "U"):
+                    frame[column] = frame[column].str.replace(f"{root.resolve()}/", "", regex=False)
+            if old.name == "08c_merge_summary.csv":
+                frame.drop(columns="episode_assignment_wall_time_seconds", inplace=True)
+        pd.testing.assert_frame_equal(original, updated, check_exact=True, obj=new.name)
+
+    figure = "patient_master_n_visits_boxplot.png"
+    assert (baseline / "reports/05_backbone" / figure).read_bytes() == (
+        candidate / "outputs/figures/05_build_backbone" / figure
+    ).read_bytes()
+    return len(pairs) + 1
+
+
 def compare(baseline: Path, candidate: Path) -> None:
     """Report full schema and null counts, and fail on any content difference."""
     report = {}
@@ -180,6 +263,8 @@ def main() -> None:
     comparison = commands.add_parser("compare")
     comparison.add_argument("baseline", type=Path)
     comparison.add_argument("candidate", type=Path)
+    comparison.add_argument("--relocated-outputs", action="store_true")
+    comparison.add_argument("--reference-step20", type=Path)
     args = parser.parse_args()
     if args.action == "fixture":
         fixture_root = args.root.resolve()
@@ -191,6 +276,9 @@ def main() -> None:
         write_fixture(fixture_root)
     else:
         compare(args.baseline, args.candidate)
+        if args.relocated_outputs:
+            n = compare_relocated_outputs(args.baseline, args.candidate, args.reference_step20)
+            print(f"Relocated outputs equivalent: {n}", file=sys.stderr)
 
 
 if __name__ == "__main__":

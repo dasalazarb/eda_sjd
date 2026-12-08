@@ -22,7 +22,16 @@ from btris_lab_harmonization import (
     interpret_threshold_binary,
     normalize_qualitative,
 )
-from common import INTERMEDIATE_DIR, QC_DIR, script_output_dir, setup_logger
+from common import (
+    INTERMEDIATE_DIR,
+    QC_DIR,
+    RAW_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
+    script_output_dir,
+    write_frame,
+)
 
 # Do not resolve symlinks here. On Biowulf, ``/data/...`` may resolve to a
 # ``/vf/users/...`` target that is not the project path exposed to the job.
@@ -266,25 +275,21 @@ def _read_lab_file(path: Path) -> pd.DataFrame:
     raise ValueError(f"Unsupported lab file format: {path}")
 
 
-def _write_in_place(frame: pd.DataFrame, path: Path) -> None:
-    """Atomically replace a CSV or Parquet file without changing its path."""
-    suffix = path.suffix.lower()
-    if suffix == ".csv":
-        temporary = path.with_name(f".{path.stem}.20c.tmp.csv")
-        frame.to_csv(temporary, index=False)
-    elif suffix == ".parquet":
-        temporary = path.with_name(f".{path.stem}.20c.tmp.parquet")
-        frame.to_parquet(temporary, index=False)
-    else:
-        raise ValueError(f"Unsupported lab file format: {path}")
-    temporary.replace(path)
-
-
 def run(btris_root: Path, rule_path: Path, qc_dir: Path) -> None:
     """Harmonize each protocol-specific laboratory CSV or Parquet file in place."""
-    logger = setup_logger("20c_btris_lab_rule_harmonization")
+    with execution(__file__) as summary, OutputBatch() as files:
+        _run(btris_root, rule_path, qc_dir, summary, files)
+        files.publish()
+
+
+def _run(
+    btris_root: Path, rule_path: Path, qc_dir: Path, summary: ExecutionSummary, files: OutputBatch,
+) -> None:
+    logger = summary.logger
     for protocol in PROTOCOLS:
         protocol_dir = btris_root / protocol
+        if protocol_dir.resolve().is_relative_to(RAW_DIR.resolve()):
+            raise ValueError(f"20c requires filtered BTRIS inputs from step 19: {protocol_dir}")
         if not protocol_dir.exists():
             raise FileNotFoundError(
                 f"Missing filtered BTRIS directory: {protocol_dir}. "
@@ -311,6 +316,8 @@ def run(btris_root: Path, rule_path: Path, qc_dir: Path) -> None:
         )
         protocol_frames = []
         for path in paths:
+            if path.resolve().is_relative_to(RAW_DIR.resolve()):
+                raise ValueError(f"20c requires a filtered lab file from step 19: {path}")
             labs = _read_lab_file(path)
             rows_before = len(labs)
             original_columns = set(labs.columns)
@@ -333,14 +340,17 @@ def run(btris_root: Path, rule_path: Path, qc_dir: Path) -> None:
                     f"Harmonization lost input columns for {path}: "
                     f"{sorted(lost_columns)}"
                 )
-            _write_in_place(harmonized, path)
+            write_frame(
+                harmonized, path, "datasets", format=path.suffix.removeprefix("."), batch=files,
+            )
             protocol_frames.append(harmonized)
         combined = pd.concat(protocol_frames, ignore_index=True)
         for filename, table in build_qc(combined).items():
             output = qc_dir / f"20c_{protocol}_{filename.removeprefix('20c_')}"
-            output.parent.mkdir(parents=True, exist_ok=True)
-            table.to_csv(output, index=False)
+            write_frame(table, output, batch=files)
         counts = combined["harmonization_status"].value_counts()
+        summary.counts["records"] = summary.counts.get("records", 0) + len(combined)
+        summary.results[protocol] = counts.to_dict()
         logger.info(
             "%s: rows=%d harmonized=%d SPECIAL skipped=%d EXCLUDE=%d NO_RULE=%d",
             protocol,

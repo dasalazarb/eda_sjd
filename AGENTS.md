@@ -11,8 +11,8 @@ El pipeline publica entradas clínicas y BTRIS para `obj1_sjd`. Lee [el orden de
 
 ## Código y validación
 
-- Mantén los nombres y rutas públicas de los productores. Los ejecutables en `src/` conservan su prefijo numérico. Usa `src/common.py` para rutas, logging e I/O compartidos.
+- Mantén los nombres y rutas públicas de los productores. Los ejecutables en `src/` conservan su prefijo numérico. Usa `src/common.py` para rutas, logging e I/O compartidos. Guarda resultados auxiliares en `outputs/<categoría>/<stem_del_script>/` y los logs en `outputs/logs/<stem_del_script>/execution.log`. Los imports, la ayuda y el listado del plan deben ser de solo lectura.
 - Usa `pathlib.Path`, funciones pequeñas, tipos en las firmas y docstrings NumPy para funciones públicas nuevas. Conserva las convenciones de trazabilidad de salidas y registra las dependencias nuevas.
 - El orquestador es `src/00_super_main.py`. Usa `--list-steps` para verificar su orden sin generar resultados. Antes de un cambio estructural o de secuencia, presenta el impacto y espera autorización si el alcance aún no está aprobado.
 - Ejecuta las pruebas en `tests/` con `python -m pytest`. Usa fixtures sintéticos o anonimizados y añade pruebas de regresión cuando cambie un contrato.
-- `old/` conserva el historial de archivos retirados. No lo añadas al import path ni ejecutes su código como parte del pipeline, pruebas activas, linters o trabajos SLURM. Si se prepara una entrega para Biowulf, ejecuta el comando canónico desde una copia de trabajo autorizada.
+- `old/` conserva el historial de archivos retirados. No lo añadas al import path ni ejecutes su código como parte del pipeline, pruebas activas, linters o trabajos SLURM. Si se prepara una entrega para Biowulf, ejecuta el comando canónico desde una copia de trabajo autorizada. Consulta [el mapa de salidas](docs/output_reorganization.md) para actualizar consumidores y verificar la transición.

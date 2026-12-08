@@ -15,7 +15,16 @@ from typing import Iterable
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, INTERMEDIATE_DIR, QC_DIR, script_output_dir, setup_logger
+from common import (
+    ANALYTIC_DIR,
+    INTERMEDIATE_DIR,
+    QC_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
+    script_output_dir,
+    write_frame,
+)
 
 EXPECTED_PAIR_COUNT = 256
 ANCHOR_MATCH_DAYS = 10
@@ -2092,7 +2101,12 @@ def _parse_args() -> LabConfig:
 def main() -> None:
     """Run the laboratory preservation and QC pipeline."""
     config = _parse_args()
-    logger = setup_logger("20_btris_visit_date_match_report")
+    with execution(__file__) as summary:
+        _run(config, summary)
+
+
+def _run(config: LabConfig, run_summary: ExecutionSummary) -> None:
+    logger = run_summary.logger
     reference = load_reference(config.reference_path)
     spine = pd.read_parquet(config.spine_path)
     labs_input, schema_qc, field_resolution_qc = _read_lab_files(config.btris_root)
@@ -2111,144 +2125,123 @@ def main() -> None:
     normal_range_token_qc = build_core_normal_range_token_qc(labs)
     reference_parse_qc = build_core_reference_range_parse_qc(labs)
     result_range_qc = build_core_result_range_relation_qc(labs)
-    config.output_path.parent.mkdir(parents=True, exist_ok=True)
-    config.report_dir.mkdir(parents=True, exist_ok=True)
-    labs[
-        [column for column in OUTPUT_COLUMNS if column in labs.columns]
-        + [column for column in PRESERVED_METADATA if column in labs.columns]
-    ].to_parquet(config.output_path, index=False)
-    coverage.to_csv(config.report_dir / "20_lab_cluster_coverage.csv", index=False)
-    schema_qc.to_csv(config.report_dir / "20_btris_source_schema_qc.csv", index=False)
-    field_resolution_qc.to_csv(
-        config.report_dir / "20_btris_field_resolution_qc.csv", index=False
-    )
-    interpretation_evidence_qc.to_csv(
-        config.report_dir / "20_core_interpretation_evidence_qc.csv", index=False
-    )
-    qualitative_token_qc.to_csv(
-        config.report_dir / "20_core_qualitative_token_qc.csv", index=False
-    )
-    normal_range_token_qc.to_csv(
-        config.report_dir / "20_core_normal_range_token_qc.csv", index=False
-    )
-    reference_parse_qc.to_csv(
-        config.report_dir / "20_core_reference_range_parse_qc.csv", index=False
-    )
-    result_range_qc.to_csv(
-        config.report_dir / "20_core_result_range_relation_qc.csv", index=False
-    )
-    alias_qc.to_csv(config.report_dir / "20_lab_alias_mapping_qc.csv", index=False)
-    semantic_qc.to_csv(
-        config.report_dir / "20_lab_semantic_mapping_qc.csv", index=False
-    )
-    semantic_status_summary.to_csv(
-        config.report_dir / "20_lab_semantic_mapping_status_summary.csv", index=False
-    )
-    semantic_unresolved.to_csv(
-        config.report_dir / "20_lab_semantic_unresolved_qc.csv", index=False
-    )
-    unmapped_candidates.to_csv(
-        config.report_dir / "20_btris_unmapped_lab_candidates.csv", index=False
-    )
-    unmapped_summary.to_csv(
-        config.report_dir / "20_btris_unmapped_lab_summary.csv", index=False
-    )
-    core_qc.to_csv(config.report_dir / "20_core_lab_mapping_qc.csv", index=False)
-    ambiguous.to_csv(config.report_dir / "20_lab_episode_ambiguous.csv", index=False)
-    invalid = labs[~labs["result_valid_for_analysis"]]
-    invalid[
-        [
-            "patient_id",
-            "lab_date",
-            "order_name_original",
-            "cluster_name_original",
-            "result_raw",
-            "result_status",
-            "invalid_result_reason",
-            "source_file",
-        ]
-    ].to_csv(config.report_dir / "20_lab_invalid_results.csv", index=False)
-    counts = (
-        labs["episode_match_method"]
-        .value_counts()
-        .reindex(
+    with OutputBatch() as files:
+        write_frame(labs[
+            [column for column in OUTPUT_COLUMNS if column in labs.columns]
+            + [column for column in PRESERVED_METADATA if column in labs.columns]
+        ], config.output_path, "datasets", format="parquet", batch=files)
+        write_frame(coverage, config.report_dir / "20_lab_cluster_coverage.csv", batch=files)
+        write_frame(schema_qc, config.report_dir / "20_btris_source_schema_qc.csv", batch=files)
+        write_frame(field_resolution_qc, config.report_dir / "20_btris_field_resolution_qc.csv", batch=files)
+        write_frame(interpretation_evidence_qc, config.report_dir / "20_core_interpretation_evidence_qc.csv", batch=files)
+        write_frame(qualitative_token_qc, config.report_dir / "20_core_qualitative_token_qc.csv", batch=files)
+        write_frame(normal_range_token_qc, config.report_dir / "20_core_normal_range_token_qc.csv", batch=files)
+        write_frame(reference_parse_qc, config.report_dir / "20_core_reference_range_parse_qc.csv", batch=files)
+        write_frame(result_range_qc, config.report_dir / "20_core_result_range_relation_qc.csv", batch=files)
+        write_frame(alias_qc, config.report_dir / "20_lab_alias_mapping_qc.csv", batch=files)
+        write_frame(semantic_qc, config.report_dir / "20_lab_semantic_mapping_qc.csv", batch=files)
+        write_frame(semantic_status_summary, config.report_dir / "20_lab_semantic_mapping_status_summary.csv", batch=files)
+        write_frame(semantic_unresolved, config.report_dir / "20_lab_semantic_unresolved_qc.csv", batch=files)
+        write_frame(unmapped_candidates, config.report_dir / "20_btris_unmapped_lab_candidates.csv", batch=files)
+        write_frame(unmapped_summary, config.report_dir / "20_btris_unmapped_lab_summary.csv", batch=files)
+        write_frame(core_qc, config.report_dir / "20_core_lab_mapping_qc.csv", batch=files)
+        write_frame(ambiguous, config.report_dir / "20_lab_episode_ambiguous.csv", batch=files)
+        invalid = labs[~labs["result_valid_for_analysis"]]
+        write_frame(invalid[
             [
-                "inside_episode_window",
-                "closest_anchor_le10d",
-                "extended_180d",
-                "no_episode_match",
-                "ambiguous",
-            ],
-            fill_value=0,
+                "patient_id",
+                "lab_date",
+                "order_name_original",
+                "cluster_name_original",
+                "result_raw",
+                "result_status",
+                "invalid_result_reason",
+                "source_file",
+            ]
+        ], config.report_dir / "20_lab_invalid_results.csv", batch=files)
+        counts = (
+            labs["episode_match_method"]
+            .value_counts()
+            .reindex(
+                [
+                    "inside_episode_window",
+                    "closest_anchor_le10d",
+                    "extended_180d",
+                    "no_episode_match",
+                    "ambiguous",
+                ],
+                fill_value=0,
+            )
         )
-    )
-    pd.DataFrame(
-        {
-            "episode_match_method": counts.index,
-            "n": counts.values,
-            "percent": counts.values / len(labs) * 100 if len(labs) else 0,
-        }
-    ).to_csv(config.report_dir / "20_lab_episode_match_summary.csv", index=False)
-    date_qc = build_lab_date_resolution_qc(labs)
-    date_qc.to_csv(config.report_dir / "20_lab_date_resolution_qc.csv", index=False)
-    logger.info("Lab date resolution: primary valid=%d, fallback=%d, missing=%d, matched with fallback=%d",
-                int(labs["lab_date_primary_valid"].sum()),
-                int(labs["lab_date_is_fallback"].sum()),
-                int(labs["lab_date"].isna().sum()),
-                int((labs["lab_date_is_fallback"] & labs["matched_clinical_episode_id"].notna()).sum()))
-    baseline_qc = build_baseline_context_qc(labs)
-    baseline_qc.to_csv(
-        config.report_dir / "20_lab_baseline_context_qc.csv", index=False
-    )
-    expected_rows = coverage.iloc[: len(reference)]
-    summary = pd.DataFrame(
-        [
+        write_frame(pd.DataFrame(
             {
-                "n_patients_spine": _normalize_patient_id(
-                    spine[
-                        _resolve(
-                            spine.columns, ["patient_id", "ids__patient_record_number"]
-                        )
-                    ]
-                ).nunique(),
-                "n_patients_with_labs": labs["patient_id"].nunique(),
-                "n_patients_with_clinical_baseline": labs.loc[
-                    labs["has_clinical_baseline"], "patient_id"
-                ].nunique(),
-                "n_patients_without_clinical_baseline": labs.loc[
-                    ~labs["has_clinical_baseline"], "patient_id"
-                ].nunique(),
-                "n_lab_rows_input": len(labs_input),
-                "n_lab_rows_valid": int(labs["result_valid_for_analysis"].sum()),
-                "n_lab_rows_invalid": int((~labs["result_valid_for_analysis"]).sum()),
-                "n_expected_order_cluster_pairs_found": int(
-                    expected_rows["found_in_input"].sum()
-                ),
-                "n_expected_order_cluster_pairs_missing": int(
-                    expected_rows["expected_cluster_not_found"].sum()
-                ),
-                "n_unexpected_order_cluster_pairs": len(coverage) - len(reference),
-                "n_rows_exact_reference": int(
-                    labs["mapping_status"].eq("exact_reference").sum()
-                ),
-                "n_rows_explicit_alias": int(
-                    labs["mapping_status"].eq("explicit_alias").sum()
-                ),
-                "n_rows_unexpected_unmapped": int(
-                    labs["mapping_status"].eq("unexpected_unmapped").sum()
-                ),
-                "n_semantic_pairs_complete": int(
-                    semantic_qc["semantic_mapping_complete"].sum()
-                ),
-                "n_semantic_pairs_incomplete": int(
-                    (~semantic_qc["semantic_mapping_complete"]).sum()
-                ),
-                "min_lab_date": labs["lab_date"].min(),
-                "max_lab_date": labs["lab_date"].max(),
+                "episode_match_method": counts.index,
+                "n": counts.values,
+                "percent": counts.values / len(labs) * 100 if len(labs) else 0,
             }
-        ]
-    )
-    summary.to_csv(config.report_dir / "20_lab_record_summary.csv", index=False)
+        ), config.report_dir / "20_lab_episode_match_summary.csv", batch=files)
+        date_qc = build_lab_date_resolution_qc(labs)
+        write_frame(date_qc, config.report_dir / "20_lab_date_resolution_qc.csv", batch=files)
+        logger.info("Lab date resolution: primary valid=%d, fallback=%d, missing=%d, matched with fallback=%d",
+                    int(labs["lab_date_primary_valid"].sum()),
+                    int(labs["lab_date_is_fallback"].sum()),
+                    int(labs["lab_date"].isna().sum()),
+                    int((labs["lab_date_is_fallback"] & labs["matched_clinical_episode_id"].notna()).sum()))
+        baseline_qc = build_baseline_context_qc(labs)
+        write_frame(baseline_qc, config.report_dir / "20_lab_baseline_context_qc.csv", batch=files)
+        expected_rows = coverage.iloc[: len(reference)]
+        summary = pd.DataFrame(
+            [
+                {
+                    "n_patients_spine": _normalize_patient_id(
+                        spine[
+                            _resolve(
+                                spine.columns, ["patient_id", "ids__patient_record_number"]
+                            )
+                        ]
+                    ).nunique(),
+                    "n_patients_with_labs": labs["patient_id"].nunique(),
+                    "n_patients_with_clinical_baseline": labs.loc[
+                        labs["has_clinical_baseline"], "patient_id"
+                    ].nunique(),
+                    "n_patients_without_clinical_baseline": labs.loc[
+                        ~labs["has_clinical_baseline"], "patient_id"
+                    ].nunique(),
+                    "n_lab_rows_input": len(labs_input),
+                    "n_lab_rows_valid": int(labs["result_valid_for_analysis"].sum()),
+                    "n_lab_rows_invalid": int((~labs["result_valid_for_analysis"]).sum()),
+                    "n_expected_order_cluster_pairs_found": int(
+                        expected_rows["found_in_input"].sum()
+                    ),
+                    "n_expected_order_cluster_pairs_missing": int(
+                        expected_rows["expected_cluster_not_found"].sum()
+                    ),
+                    "n_unexpected_order_cluster_pairs": len(coverage) - len(reference),
+                    "n_rows_exact_reference": int(
+                        labs["mapping_status"].eq("exact_reference").sum()
+                    ),
+                    "n_rows_explicit_alias": int(
+                        labs["mapping_status"].eq("explicit_alias").sum()
+                    ),
+                    "n_rows_unexpected_unmapped": int(
+                        labs["mapping_status"].eq("unexpected_unmapped").sum()
+                    ),
+                    "n_semantic_pairs_complete": int(
+                        semantic_qc["semantic_mapping_complete"].sum()
+                    ),
+                    "n_semantic_pairs_incomplete": int(
+                        (~semantic_qc["semantic_mapping_complete"]).sum()
+                    ),
+                    "min_lab_date": labs["lab_date"].min(),
+                    "max_lab_date": labs["lab_date"].max(),
+                }
+            ]
+        )
+        write_frame(summary, config.report_dir / "20_lab_record_summary.csv", batch=files)
+        files.publish()
+
+    run_summary.counts.update(patients=labs["patient_id"].nunique(), records=len(labs))
+    run_summary.results.update(summary.drop(columns=["min_lab_date", "max_lab_date"]).iloc[0].to_dict())
     logger.info(
         "Saved %d preserved laboratory records to %s", len(labs), config.output_path
     )

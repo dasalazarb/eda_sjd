@@ -36,9 +36,20 @@ def _run_one(command: list[str], root: Path, logger: logging.Logger) -> None:
     """Run one producer from the repository root and propagate failures."""
     label = shlex.join(command)
     logger.info("Starting command: %s", label)
-    started = time.perf_counter()
     subprocess.run(command, cwd=root, check=True)
-    logger.info("Completed in %.2fs: %s", time.perf_counter() - started, label)
+
+
+def _producer_status(log: Path) -> str:
+    """Read the final status without copying child output into the pipeline log."""
+    if log.is_file():
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 4096))
+            for line in reversed(stream.read().splitlines()):
+                if line.endswith(b"| Status: WARNING"):
+                    return "WARNING"
+                if line.endswith(b"| Status: SUCCESS"):
+                    return "SUCCESS"
+    return "SUCCESS"
 
 
 def main() -> None:
@@ -56,16 +67,40 @@ def main() -> None:
             print(shlex.join(command))
         return
 
-    from common import ROOT, setup_logger
+    from common import LOGS_DIR, ROOT, execution, script_output_dir
 
-    logger = setup_logger("00_super_main")
-    for command in commands:
-        _run_one(command, ROOT, logger)
-    logger.info("Completed all %d pipeline steps", len(commands))
+    with execution(__file__) as summary:
+        stages = {
+            Path(command[1]).stem: {"status": "NOT RUN", "duration_seconds": None}
+            for command in commands
+        }
+        summary.results["Stages"] = stages
+        for command, (name, stage) in zip(commands, stages.items(), strict=True):
+            started = time.perf_counter()
+            try:
+                _run_one(command, ROOT, summary.logger)
+            except BaseException:
+                stage["status"] = "FAILED"
+                summary.logger.error(
+                    "Stage %s failed. Completed stages: %s. "
+                    "Outputs do not constitute an end-to-end validated publication.",
+                    name, [step for step, result in stages.items()
+                           if result["status"] in ("SUCCESS", "WARNING")],
+                )
+                raise
+            else:
+                stage["status"] = _producer_status(script_output_dir(LOGS_DIR, name) / "execution.log")
+                if stage["status"] == "WARNING":
+                    summary.logger.warning("Stage %s completed with warnings", name)
+            finally:
+                stage["duration_seconds"] = round(time.perf_counter() - started, 3)
+                summary.logger.info("%s %s in %.3f s", name, stage["status"], stage["duration_seconds"])
+        summary.logger.info("Completed all %d pipeline steps", len(commands))
 
 
 if __name__ == "__main__":
     try:
         main()
     except subprocess.CalledProcessError as exc:
-        sys.exit(f"Pipeline stopped after exit {exc.returncode}: {shlex.join(exc.cmd)}")
+        print(f"Pipeline stopped after exit {exc.returncode}: {shlex.join(exc.cmd)}", file=sys.stderr)
+        sys.exit(exc.returncode if exc.returncode > 0 else 128 - exc.returncode)

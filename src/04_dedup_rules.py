@@ -3,17 +3,18 @@ from __future__ import annotations
 import pandas as pd
 
 from common import (
-    TABLES_DIR,
     INTERMEDIATE_DIR,
     QC_DIR,
+    TABLES_DIR,
     build_targeted_eda_sheets,
+    execution,
+    ExecutionSummary,
     merge_sheet_dicts,
     print_kv,
     print_script_overview,
     print_step,
     resolve_canonical_column,
     save_parquet_and_csv,
-    setup_logger,
     script_output_dir,
     write_eda_sheets_xlsx,
 )
@@ -128,7 +129,12 @@ def deduplicate_within_protocol(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Data
 
 
 def main() -> None:
-    logger = setup_logger("04_dedup_rules")
+    with execution(__file__) as summary:
+        _run(summary)
+
+
+def _run(summary: ExecutionSummary) -> None:
+    logger = summary.logger
 
     print_script_overview(
         "04_dedup_rules.py",
@@ -150,6 +156,7 @@ def main() -> None:
     save_parquet_and_csv(dedup, INTERMEDIATE_DIR / "deduped_visits", logger)
     save_parquet_and_csv(audit, script_output_dir(QC_DIR, __file__) / "conflict_log", logger)
 
+    summary.counts.update(visits=len(dedup), records=len(df11) + len(df15))
     print_kv(
         "Dedup summary",
         {
