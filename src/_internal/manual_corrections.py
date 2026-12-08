@@ -102,7 +102,7 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
         selectors.append((frame[KEYS[0]].astype("string"), frame[KEYS[1]].astype("string"),
                           pd.to_datetime(frame[KEYS[2]], errors="coerce", format="mixed").dt.date))
     edits = []
-    seen = set()
+    seen = {}
     for n, item in enumerate(corrections, 1):
         date_position = None
         try:
@@ -149,10 +149,15 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
                 for i, idx in matches:
                     if name not in frames[i].columns:
                         raise CorrectionValidationError("Target source column does not exist in the matched workbook")
-                    if (i, idx, name) in seen:
-                        raise CorrectionValidationError("Duplicate correction target")
+                    target = (i, idx, name)
+                    if target in seen:
+                        previous_n, previous_date_position = seen[target]
+                        raise CorrectionValidationError(
+                            f"Duplicate correction target; already requested by "
+                            f"correction #{previous_n}, date #{previous_date_position}. "
+                            "Review both entries and keep one correction per source cell")
                     value = _value(item["correct_value"], frames[i][name], name)
-                    seen.add((i, idx, name))
+                    seen[target] = (n, date_position)
                     edits.append((n, i, idx, name, value, reason))
         except (ValueError, TypeError, OverflowError) as error:
             # Only emit messages explicitly constructed from safe text and counts.

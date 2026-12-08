@@ -210,3 +210,18 @@ def test_all_matches_still_rejects_overlapping_targets():
         apply_manual_corrections(a, b, [
             edit(apply_to_all_matches=True), edit(apply_to_all_matches=True)
         ])
+
+
+def test_duplicate_target_reports_previous_entry_and_date():
+    a, b = multiple_dates()
+    with pytest.raises(ValueError) as error:
+        apply_manual_corrections(a, b, [
+            edit(ids__visit_date=["2020-01-15", "2020-01-16"]),
+            edit(value=8, ids__visit_date="2020-01-16"),
+        ])
+    message = str(error.value)
+    assert "correction #2, date #1" in message
+    assert "already requested by correction #1, date #2" in message
+    assert "001" not in message and "2020-01-16" not in message
+    assert a["essdai__essdai_total_score"].tolist() == ["3"]
+    assert b["essdai__essdai_total_score"].tolist() == ["3"]
