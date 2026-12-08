@@ -223,7 +223,10 @@ def compare(baseline: Path, candidate: Path) -> None:
     for path, keys in ARTIFACTS.items():
         read = pd.read_parquet if path.endswith(".parquet") else pd.read_csv
         new_path = RELOCATED_QC.get(path, path)
-        paths = (baseline / path, candidate / new_path)
+        reference = baseline / new_path
+        if not reference.is_file():
+            reference = baseline / path
+        paths = (reference, candidate / new_path)
         original, updated = (read(file) for file in paths)
         hashes = [hashlib.sha256(file.read_bytes()).hexdigest() for file in paths]
         normalized = []

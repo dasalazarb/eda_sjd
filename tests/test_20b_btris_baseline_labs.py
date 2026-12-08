@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pandas as pd
 import pytest
@@ -16,6 +18,36 @@ assert SPEC and SPEC.loader
 MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
+
+
+def test_file_load_isolates_its_internal_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "src"
+    package = Path("_internal/s20b_btris_baseline_labs")
+    shutil.copytree(
+        MODULE_PATH.parent / package, source / package, ignore=shutil.ignore_patterns("__pycache__")
+    )
+    script = source / MODULE_PATH.name
+    shutil.copyfile(MODULE_PATH, script)
+
+    foreign_internal = ModuleType("_internal")
+    monkeypatch.setitem(sys.modules, "_internal", foreign_internal)
+    original_common = sys.modules["common"]
+    original_path = sys.path.copy()
+    spec = importlib.util.spec_from_file_location("copied_baseline_labs", script)
+    assert spec and spec.loader
+    first, second = (importlib.util.module_from_spec(spec) for _ in range(2))
+    spec.loader.exec_module(first)
+    spec.loader.exec_module(second)
+
+    assert Path(first.derive_long.__code__.co_filename).parent == source / package
+    assert first.Interpretation is second.Interpretation
+    assert first.derive_long is second.derive_long
+    assert first.Interpretation is not MODULE.Interpretation
+    assert first.derive_long is not MODULE.derive_long
+    assert sys.modules["_internal"] is foreign_internal
+    assert sys.modules["common"] is original_common
+    assert sys.path == original_path
+    assert not (tmp_path / "outputs").exists()
 
 
 def patient(patient_id: str = "P1", baseline: str | None = "2020-01-01") -> pd.Series:

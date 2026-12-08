@@ -93,7 +93,8 @@ def test_rerun_and_hard_qc_preserve_outputs(synthetic_pipeline: Path) -> None:
     published = [
         btris / "20b_baseline_lab_selected_long.parquet",
         btris / "20b_baseline_labs_patient_level.parquet",
-        qc / "20b_baseline_lab_hard_qc.csv",
+        *sorted(qc.glob("*.csv")),
+        outputs / "qc/20_btris_visit_date_match_report/20_core_interpretation_evidence_qc.csv",
     ]
     valid = {path: path.read_bytes() for path in published}
     bad_labs = root / "mismatched-labs.parquet"
@@ -105,6 +106,7 @@ def test_rerun_and_hard_qc_preserve_outputs(synthetic_pipeline: Path) -> None:
     assert result.returncode != 0
     assert "hard QC failed" in result.stderr
     assert {path: path.read_bytes() for path in published} == valid
+    assert set(qc.glob("*.csv")) == {path for path in valid if path.parent == qc} | {qc / "failed_qc.csv"}
     assert pd.read_csv(qc / "failed_qc.csv")["n_violations"].sum() > 0
     failed_log = (outputs / "logs/20b_btris_baseline_labs/execution.log").read_text()
     assert "Status: FAILED" in failed_log

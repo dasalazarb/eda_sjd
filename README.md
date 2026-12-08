@@ -24,6 +24,8 @@ La ejecución escribe las rutas operativas relativas a la raíz. Usa una copia c
 
 Los productores verifican sus entradas, la cobertura de asignación, la unicidad de episodios y los controles de laboratorio. El orquestador se detiene al primer proceso fallido. La carpeta `outputs/<categoría>/<script>/` reúne las tablas, figuras y QC de cada productor. Cada ejecución tiene su resumen en `outputs/logs/<script>/execution.log`. Consulta [el contrato de entradas](docs/obj1_input_contract.md) y [la reorganización de salidas y su validación](docs/output_reorganization.md).
 
+Los ejecutables 08c, 09d, 20 y 20b coordinan sus cálculos mediante paquetes internos en `src/_internal/`. El mapa de responsabilidades y la comparación con la revisión anterior están en [Modularización de productores](docs/modularization.md).
+
 `old/` conserva código y documentación históricos fuera de la ejecución y del descubrimiento de tests. El inventario y la evidencia de traslados están en [old/README.md](old/README.md).
 
 La validación de la segunda pasada reprodujo los 15 fallos de la referencia y los resolvió en la suite activa. El paso 11 conserva los IDs textuales al leer el CSV de baseline, incluidos los ceros a la izquierda. Para comparar reproducciones fija `PYTHONHASHSEED=0` en ambas ejecuciones. El paso 09c todavía deriva parte del orden de columnas de un conjunto y falta el snapshot operativo que permitiría fijar el orden contractual.

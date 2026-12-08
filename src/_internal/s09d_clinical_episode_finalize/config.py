@@ -1,0 +1,131 @@
+"""Clinical episode finalization columns, rules, and weights."""
+
+from __future__ import annotations
+
+
+FINAL_ANALYTIC_DROP_COLUMNS = {
+    "time_24_hour",
+    "source_file",
+    "row_id_raw",
+    "dup_rank",
+    "duplicate_group_id",
+    "visit_datetime_adjustment_seconds",
+    "comparison_type",
+    "comparison_detail",
+}
+KEYS = ["patient_id", "clinical_episode_id"]
+IMMUTABLE = [
+    "patient_id",
+    "clinical_episode_id",
+    "episode_start_date",
+    "clinical_anchor_date",
+    "episode_end_date",
+    "episode_span_days",
+    "intervals_involved",
+    "visit_type",
+    "clinical_visit",
+    "manual_review_required",
+    "manual_review_reason",
+    "cross_interval_merge",
+    "cross_year_merge",
+    "long_interval_span_warning",
+    "possible_date_entry_error",
+    "optional_adjudication",
+    "optional_cluster_ids",
+    "n_source_dates",
+    "source_dates",
+    "n_raw_rows",
+]
+DATE_COLUMNS = ["episode_start_date", "clinical_anchor_date", "episode_end_date"]
+ESSDAI_R_PREFIX = "essdai-_r__"
+ESSDAI_PREFIX = "essdai__"
+ESSDAI_TOTAL = "essdai__essdai_total_score"
+ESSDAI_WEIGHTS = {
+    "constitutional": 3,
+    "hema_lphdenopthy": 4,
+    "gland_swell": 2,
+    "articular_domain": 2,
+    "cutaneous": 3,
+    "pulmonary": 5,
+    "renal": 5,
+    "muscular_domain": 6,
+    "neuro_peripheral": 5,
+    "cns": 5,
+    "hematologic": 2,
+    "biological_domain": 1,
+}
+PROVENANCE_PIPE_COLUMNS = {
+    "intervals_involved",
+    "source_protocols",
+    "source_rows",
+    "multiple_specimen_ids",
+    "row_id_raw",
+    "assignment_rule",
+    "interval_name",
+    "ids__interval_name",
+    "source_file",
+    "origin",
+    "collection_date",
+    "ids__subject_number",
+    "ids__time_24_hour",
+    "time_24_hour",
+    "source_protocol",
+    "dup_rank",
+    "duplicate_group_id",
+    "visit_datetime_adjustment_seconds",
+}
+LOG_COLUMNS = [
+    "patient_id",
+    "clinical_episode_id",
+    "variable_name",
+    "original_collapsed_value",
+    "source_values",
+    "source_dates",
+    "source_times",
+    "source_intervals",
+    "source_protocols",
+    "clinical_anchor_date",
+    "selected_value",
+    "resolution_status",
+    "resolution_method",
+    "source_conflict",
+    "conflict_origin",
+]
+ESSDAI_LOG_COLUMNS = [
+    "patient_id",
+    "clinical_episode_id",
+    "canonical_variable",
+    "clinical_anchor_date",
+    "essdai_r_values",
+    "essdai_r_dates",
+    "essdai_r_timestamps",
+    "essdai_r_row_ids",
+    "essdai_legacy_values",
+    "essdai_legacy_dates",
+    "essdai_legacy_timestamps",
+    "essdai_legacy_row_ids",
+    "selected_source",
+    "selected_value",
+    "selected_date",
+    "selected_timestamp",
+    "selected_row_id",
+    "preferred_essdai_r_raw_row",
+    "multiple_same_day_values",
+    "resolution_method",
+    "resolution_confidence",
+]
+REVIEW_COLUMNS = [
+    "patient_id",
+    "clinical_episode_id",
+    "variable_name",
+    "candidate_values",
+    "candidate_dates",
+    "candidate_times",
+    "candidate_sources",
+    "candidate_intervals",
+    "clinical_anchor_date",
+    "automatic_rule_attempted",
+    "reason_not_resolved",
+    "conflict_origin",
+]
+MISSING = {"", "na", "n/a", "nan", "none", "null", "nat"}

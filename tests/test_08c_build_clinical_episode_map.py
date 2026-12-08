@@ -215,8 +215,10 @@ def test_standard_provenance_is_restricted_by_episode_and_variable() -> None:
 
 def test_matching_does_not_scan_conflicting_values(monkeypatch: pytest.MonkeyPatch) -> None:
     """Detailed contradictions belong to QC and cannot run in matching."""
+    from _internal.s08c_clinical_episode_map import qc
+
     monkeypatch.setattr(
-        EPISODES,
+        qc,
         "find_incompatible_variables",
         lambda *_args, **_kwargs: pytest.fail("conflict scan entered matching"),
     )
