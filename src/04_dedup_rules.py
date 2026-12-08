@@ -3,16 +3,19 @@ from __future__ import annotations
 import pandas as pd
 
 from common import (
-    EDA_UNIFIED_REPORT_PATH,
+    TABLES_DIR,
     INTERMEDIATE_DIR,
+    QC_DIR,
     build_targeted_eda_sheets,
+    merge_sheet_dicts,
     print_kv,
     print_script_overview,
     print_step,
     resolve_canonical_column,
     save_parquet_and_csv,
     setup_logger,
-    upsert_eda_sheets_xlsx,
+    script_output_dir,
+    write_eda_sheets_xlsx,
 )
 
 
@@ -145,7 +148,7 @@ def main() -> None:
     audit = pd.concat([audit11, audit15], ignore_index=True)
 
     save_parquet_and_csv(dedup, INTERMEDIATE_DIR / "deduped_visits", logger)
-    save_parquet_and_csv(audit, INTERMEDIATE_DIR / "conflict_log", logger)
+    save_parquet_and_csv(audit, script_output_dir(QC_DIR, __file__) / "conflict_log", logger)
 
     print_kv(
         "Dedup summary",
@@ -158,14 +161,13 @@ def main() -> None:
             "conflicting_duplicates": int((audit["comparison_type"] == "conflicting_duplicate").sum()),
         },
     )
-    print_step(4, "Append targeted EDA for dedup (+partial audit) to unified workbook")
-    sheets = {}
-    sheets.update(
-        build_targeted_eda_sheets(dedup, "04_deduped_visits_output", "04_deduped_visits_output", consolidated=True)
+    print_step(4, "Build targeted EDA for deduplicated visits and the audit")
+    sheets = merge_sheet_dicts(
+        build_targeted_eda_sheets(dedup, "04_deduped_visits_output", "04_deduped_visits_output", consolidated=True),
+        build_targeted_eda_sheets(audit, "04_conflict_log_output", "04_conflict_log_output", consolidated=True),
     )
-    sheets.update(build_targeted_eda_sheets(audit, "04_conflict_log_output", "04_conflict_log_output", consolidated=True))
-    workbook = upsert_eda_sheets_xlsx(EDA_UNIFIED_REPORT_PATH, sheets)
-    logger.info("Updated unified EDA workbook: %s", workbook)
+    workbook = write_eda_sheets_xlsx(script_output_dir(TABLES_DIR, __file__) / "eda_summary.xlsx", sheets)
+    logger.info("Saved EDA workbook: %s", workbook)
 
 
 if __name__ == "__main__":

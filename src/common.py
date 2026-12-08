@@ -4,9 +4,7 @@ import json
 import logging
 import os
 import re
-import shutil
 import warnings
-import zipfile
 from pathlib import Path
 from typing import Iterable
 from uuid import uuid4
@@ -18,28 +16,44 @@ ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = ROOT / "data_raw"
 INTERMEDIATE_DIR = ROOT / "data_intermediate"
 ANALYTIC_DIR = ROOT / "data_analytic"
-REPORTS_DIR = ROOT / "reports"
-EDA_UNIFIED_REPORT_PATH = REPORTS_DIR / "eda_unificado.xlsx"
-LOGS_DIR = ROOT / "logs"
-LOG_FILE = LOGS_DIR / "pipeline.log"
+OUTPUTS_DIR = ROOT / "outputs"
+TABLES_DIR = OUTPUTS_DIR / "tables"
+FIGURES_DIR = OUTPUTS_DIR / "figures"
+QC_DIR = OUTPUTS_DIR / "qc"
+REPORTS_DIR = OUTPUTS_DIR / "reports"
+LOGS_DIR = OUTPUTS_DIR / "logs"
 
 MISSING_TOKENS = {"", " ", "NA", "N/A", "NULL", "NONE", "NAN", "NaN", "na", "n/a"}
 
 
-def ensure_dirs() -> None:
-    for p in [RAW_DIR, INTERMEDIATE_DIR, ANALYTIC_DIR, REPORTS_DIR, LOGS_DIR]:
-        p.mkdir(parents=True, exist_ok=True)
+def script_output_dir(category_dir: Path, script_file: str | Path) -> Path:
+    """Return the output directory owned by a producer."""
+    return category_dir / Path(script_file).stem
+
+
+EPISODE_CONFLICT_PATH = (
+    script_output_dir(QC_DIR, "09c_clinical_episode_collapse")
+    / "09c_episode_variable_conflicts.csv"
+)
+BASELINE_COMPARISON_PATH = (
+    script_output_dir(QC_DIR, "10_clinical_baseline_qc")
+    / "10_clinical_baseline_comparison.csv"
+)
 
 
 def setup_logger(name: str) -> logging.Logger:
-    ensure_dirs()
+    log_path = script_output_dir(LOGS_DIR, name) / "execution.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
-    logger.handlers.clear()
+    logger.propagate = False
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
 
     fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
-    fh = logging.FileHandler(LOG_FILE, mode="a", encoding="utf-8")
+    fh = logging.FileHandler(log_path, mode="w", encoding="utf-8")
     fh.setFormatter(fmt)
     logger.addHandler(fh)
 
@@ -142,6 +156,7 @@ def parse_datetime_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def save_parquet_and_csv(df: pd.DataFrame, base_path: Path, logger: logging.Logger) -> None:
+    base_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(base_path.with_suffix(".parquet"), index=False)
     df.to_csv(base_path.with_suffix(".csv"), index=False)
     logger.info("Saved %s.{parquet,csv} rows=%d cols=%d", base_path, len(df), len(df.columns))
@@ -187,17 +202,6 @@ TARGETED_EDA_REPORT_TO_SHEET_MAP = {
     "date_stats": "date_stats",
 }
 
-# Hojas globales que se consolidan entre corridas (append lógico vía concat).
-# Se incluyen explícitamente para dejar claro el alcance esperado.
-CONSOLIDATED_EDA_SHEETS = {
-    "data_summary",
-    "missing",
-    "cat_dist",
-    "visit_dist",
-    "date_stats",
-}
-
-
 def _normalize_columns_for_concat(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     normalized_cols = pd.Index([str(col).strip() for col in out.columns])
@@ -208,8 +212,8 @@ def _normalize_columns_for_concat(df: pd.DataFrame) -> pd.DataFrame:
 def _concat_aligned_by_column_name(existing_df: pd.DataFrame, new_df: pd.DataFrame) -> pd.DataFrame:
     """Concatena alineando por nombre de columna.
 
-    Cuando una corrida trae columnas nuevas o faltantes frente a corridas previas,
-    se reindexan ambos DataFrames a la unión de columnas. Pandas completa celdas
+    Cuando los datasets de una ejecución tienen columnas distintas, se
+    reindexan ambos DataFrames a la unión de columnas. Pandas completa celdas
     ausentes con NaN automáticamente.
     """
     left = _normalize_columns_for_concat(existing_df)
@@ -239,96 +243,29 @@ def merge_sheet_dicts(
     return merged
 
 
-def upsert_eda_sheets_xlsx(
-    workbook_path: Path | str = EDA_UNIFIED_REPORT_PATH,
-    sheets_dict: dict[str, pd.DataFrame] | None = None,
+def write_eda_sheets_xlsx(
+    workbook_path: Path | str,
+    sheets_dict: dict[str, pd.DataFrame],
 ) -> Path:
-    """Add or replace EDA worksheets while preserving recoverability.
-
-    Existing workbooks are copied to a temporary file and the updated copy is
-    atomically installed only after ``openpyxl`` has successfully written it.
-    If an existing workbook is corrupt, it is preserved beside the replacement
-    with a ``.corrupt`` suffix before a new workbook is created.
-
-    Parameters
-    ----------
-    workbook_path : Path or str
-        Destination Excel workbook.
-    sheets_dict : dict[str, pd.DataFrame] or None
-        DataFrames keyed by requested worksheet name.
-
-    Returns
-    -------
-    Path
-        Path to the updated workbook.
-    """
-    ensure_dirs()
+    """Write a complete workbook for the current run and validate it before publishing."""
     workbook = Path(workbook_path)
-    workbook.parent.mkdir(parents=True, exist_ok=True)
-
     if not sheets_dict:
         return workbook
 
-    normalized_names = _make_unique_sheet_names(sheets_dict.keys())
-    existing_sheet_names: set[str] = set()
-    existing_consolidated: dict[str, pd.DataFrame] = {}
-    workbook_is_valid = False
-    if workbook.exists():
-        try:
-            with pd.ExcelFile(workbook, engine="openpyxl") as excel_file:
-                existing_sheet_names = set(excel_file.sheet_names)
-                consolidated_names = {
-                    normalized_names[str(name)]
-                    for name in sheets_dict
-                    if normalized_names[str(name)] in CONSOLIDATED_EDA_SHEETS
-                    and normalized_names[str(name)] in existing_sheet_names
-                }
-                existing_consolidated = {
-                    name: pd.read_excel(excel_file, sheet_name=name)
-                    for name in consolidated_names
-                }
-            workbook_is_valid = True
-        except (zipfile.BadZipFile, KeyError, OSError, ValueError) as exc:
-            backup = workbook.with_name(f"{workbook.name}.corrupt")
-            counter = 1
-            while backup.exists():
-                backup = workbook.with_name(f"{workbook.name}.corrupt.{counter}")
-                counter += 1
-            shutil.copy2(workbook, backup)
-            warnings.warn(
-                f"Could not read {workbook} ({exc}). Preserved the corrupt "
-                f"workbook as {backup} and created a new workbook.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-
-    temporary_workbook = workbook.with_name(
-        f".{workbook.stem}.{uuid4().hex}.tmp{workbook.suffix}"
-    )
-    if workbook_is_valid:
-        shutil.copy2(workbook, temporary_workbook)
-
-    writer_mode = "a" if workbook_is_valid else "w"
-    writer_kwargs: dict[str, object] = {"engine": "openpyxl", "mode": writer_mode}
-    if writer_mode == "a":
-        writer_kwargs["if_sheet_exists"] = "replace"
-
+    workbook.parent.mkdir(parents=True, exist_ok=True)
+    normalized_names = _make_unique_sheet_names(sheets_dict)
+    temporary = workbook.with_name(f".{workbook.stem}.{uuid4().hex}.tmp{workbook.suffix}")
     try:
-        with pd.ExcelWriter(temporary_workbook, **writer_kwargs) as writer:
-            for original_name, df in sheets_dict.items():
-                sheet_name = normalized_names[str(original_name)]
-                if sheet_name in existing_consolidated:
-                    df = _concat_aligned_by_column_name(
-                        existing_consolidated[sheet_name], df
-                    )
-                df.to_excel(writer, sheet_name=sheet_name, index=False)
-        os.replace(temporary_workbook, workbook)
+        with pd.ExcelWriter(temporary, engine="openpyxl") as writer:
+            for name, frame in sheets_dict.items():
+                frame.to_excel(writer, sheet_name=normalized_names[name], index=False)
+        with pd.ExcelFile(temporary, engine="openpyxl") as written:
+            if written.sheet_names != list(normalized_names.values()):
+                raise ValueError(f"Unexpected sheet names in {workbook}")
+        os.replace(temporary, workbook)
     finally:
-        temporary_workbook.unlink(missing_ok=True)
-
+        temporary.unlink(missing_ok=True)
     return workbook
-
-
 
 
 def drop_sensitive_name_columns(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:

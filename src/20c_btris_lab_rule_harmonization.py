@@ -22,14 +22,14 @@ from btris_lab_harmonization import (
     interpret_threshold_binary,
     normalize_qualitative,
 )
-from common import INTERMEDIATE_DIR, setup_logger
+from common import INTERMEDIATE_DIR, QC_DIR, script_output_dir, setup_logger
 
 # Do not resolve symlinks here. On Biowulf, ``/data/...`` may resolve to a
 # ``/vf/users/...`` target that is not the project path exposed to the job.
 PROJECT_ROOT = Path(__file__).absolute().parents[1]
 BTRIS_ROOT = INTERMEDIATE_DIR / "BTRIS"
 RULE_INPUT = PROJECT_ROOT / "btris_lab_rule_families.xlsx"
-QC_DIR = PROJECT_ROOT / "reports" / "btris_labs" / "20c"
+QC_DIR = script_output_dir(QC_DIR, __file__)
 PROTOCOLS = ("11D", "15D")
 RULE_SHEET = "Lab rule map"
 RULE_COLUMNS = ["Order Name", "Cluster Name", "Suggested Rule Family"]
@@ -293,7 +293,6 @@ def run(btris_root: Path, rule_path: Path, qc_dir: Path) -> None:
             )
 
     rules = load_rule_map(rule_path)
-    qc_dir.mkdir(parents=True, exist_ok=True)
     for protocol in PROTOCOLS:
         protocol_dir = btris_root / protocol
         paths = []
@@ -339,6 +338,7 @@ def run(btris_root: Path, rule_path: Path, qc_dir: Path) -> None:
         combined = pd.concat(protocol_frames, ignore_index=True)
         for filename, table in build_qc(combined).items():
             output = qc_dir / f"20c_{protocol}_{filename.removeprefix('20c_')}"
+            output.parent.mkdir(parents=True, exist_ok=True)
             table.to_csv(output, index=False)
         counts = combined["harmonization_status"].value_counts()
         logger.info(

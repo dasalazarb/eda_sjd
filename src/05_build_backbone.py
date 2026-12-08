@@ -6,9 +6,9 @@ import seaborn as sns
 
 from common import (
     ANALYTIC_DIR,
-    EDA_UNIFIED_REPORT_PATH,
+    TABLES_DIR,
     INTERMEDIATE_DIR,
-    REPORTS_DIR,
+    FIGURES_DIR,
     build_targeted_eda_sheets,
     merge_sheet_dicts,
     print_kv,
@@ -17,7 +17,8 @@ from common import (
     resolve_canonical_column,
     save_parquet_and_csv,
     setup_logger,
-    upsert_eda_sheets_xlsx,
+    script_output_dir,
+    write_eda_sheets_xlsx,
 )
 
 
@@ -108,7 +109,7 @@ def build_n_visits_boxplot(patient_master: pd.DataFrame) -> str | None:
         color="#1C2833"
     )
 
-    plot_dir = REPORTS_DIR / "05_backbone"
+    plot_dir = script_output_dir(FIGURES_DIR, __file__)
     plot_dir.mkdir(parents=True, exist_ok=True)
     plot_path = plot_dir / "patient_master_n_visits_boxplot.png"
 
@@ -186,7 +187,7 @@ def main() -> None:
             "n_visits": len(visits),
         },
     )
-    print_step(5, "Append targeted EDA for patient_master and visits to unified workbook")
+    print_step(5, "Build targeted EDA for patient_master and visits")
     sheets = {}
     sheets = merge_sheet_dicts(
         sheets,
@@ -196,8 +197,8 @@ def main() -> None:
         sheets,
         build_targeted_eda_sheets(visits, "05_visits_long_output", "05_visits_long_output", consolidated=True),
     )
-    workbook = upsert_eda_sheets_xlsx(EDA_UNIFIED_REPORT_PATH, sheets)
-    logger.info("Updated unified EDA workbook: %s", workbook)
+    workbook = write_eda_sheets_xlsx(script_output_dir(TABLES_DIR, __file__) / "eda_summary.xlsx", sheets)
+    logger.info("Saved EDA workbook: %s", workbook)
 
 
 if __name__ == "__main__":

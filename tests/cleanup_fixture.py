@@ -83,6 +83,21 @@ def write_fixture(root: Path) -> None:
 
 EPISODE_KEY = ("patient_id", "clinical_episode_id")
 ARTIFACTS = {
+    **{
+        f"{directory}/{name}.{suffix}": keys
+        for directory, name, keys in (
+            ("data_intermediate", "11d_raw_enriched", ("row_id_raw",)),
+            ("data_intermediate", "15d_raw_enriched", ("row_id_raw",)),
+            ("data_intermediate", "deduped_visits", ("row_id_raw",)),
+            ("data_analytic", "patient_master", ("patient_record_number",)),
+            ("data_analytic", "visits_long_collapsed_by_interval_codebook_not_clean", ()),
+        )
+        for suffix in ("parquet", "csv")
+    },
+    "data_analytic/visits_long.csv": ("row_id_raw",),
+    "data_analytic/visits_long_collapsed_by_clinical_episode_codebook_corrected.csv": EPISODE_KEY,
+    "data_intermediate/conflict_log.csv": (),
+    "data_intermediate/conflict_log.parquet": (),
     "data_analytic/visits_long.parquet": ("row_id_raw",),
     "data_intermediate/clinical_episode_row_map.parquet": ("row_id_raw",),
     "data_analytic/clinical_episode_manifest.parquet": EPISODE_KEY,
@@ -109,14 +124,25 @@ ARTIFACTS = {
 }
 
 
+RELOCATED_QC = {
+    "data_intermediate/conflict_log.csv": "outputs/qc/04_dedup_rules/conflict_log.csv",
+    "data_intermediate/conflict_log.parquet": "outputs/qc/04_dedup_rules/conflict_log.parquet",
+    "reports/clinical_episode_collapse/09c_episode_variable_conflicts.csv":
+        "outputs/qc/09c_clinical_episode_collapse/09c_episode_variable_conflicts.csv",
+    "reports/clinical_baseline/10_clinical_baseline_comparison.csv":
+        "outputs/qc/10_clinical_baseline_qc/10_clinical_baseline_comparison.csv",
+}
+
+
 def compare(baseline: Path, candidate: Path) -> None:
     """Report full schema and null counts, and fail on any content difference."""
     report = {}
     for path, keys in ARTIFACTS.items():
         read = pd.read_parquet if path.endswith(".parquet") else pd.read_csv
-        original, updated = (read(root / path) for root in (baseline, candidate))
-        hashes = [hashlib.sha256((root / path).read_bytes()).hexdigest()
-                  for root in (baseline, candidate)]
+        new_path = RELOCATED_QC.get(path, path)
+        paths = (baseline / path, candidate / new_path)
+        original, updated = (read(file) for file in paths)
+        hashes = [hashlib.sha256(file.read_bytes()).hexdigest() for file in paths]
         normalized = []
         if path == "data_analytic/BTRIS/20_btris_lab_records_long.parquet":
             for frame, root in ((original, baseline), (updated, candidate)):
@@ -133,7 +159,7 @@ def compare(baseline: Path, candidate: Path) -> None:
             (key for key in ("patient_id", "ids__patient_record_number", "MRN")
              if key in updated), None
         )
-        report[path] = {
+        report[new_path] = {
             "hash_sha256": {"baseline": hashes[0], "candidate": hashes[1]},
             "rows": len(updated),
             "patients": updated[patient_column].nunique() if patient_column else None,

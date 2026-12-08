@@ -10,10 +10,11 @@ import pandas as pd
 
 from common import (
     ANALYTIC_DIR,
-    REPORTS_DIR,
+    QC_DIR,
     print_kv,
     print_script_overview,
     print_step,
+    script_output_dir,
     setup_logger,
 )
 
@@ -61,8 +62,8 @@ def _parse_args() -> AuditConfig:
     parser.add_argument(
         "--output-path",
         type=Path,
-        default=REPORTS_DIR / "codebook_value_audit.xlsx",
-        help="Output Excel report path (default: reports/codebook_value_audit.xlsx).",
+        default=script_output_dir(QC_DIR, __file__) / "codebook_value_audit.xlsx",
+        help="Output Excel report path (default: outputs/qc/11_codebook_value_audit/codebook_value_audit.xlsx).",
     )
     parser.add_argument(
         "--corrected-output-path",

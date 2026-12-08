@@ -14,10 +14,11 @@ from common import (
     ANALYTIC_DIR,
     INTERMEDIATE_DIR,
     RAW_DIR,
-    REPORTS_DIR,
+    QC_DIR,
     print_kv,
     print_script_overview,
     print_step,
+    script_output_dir,
     setup_logger,
 )
 
@@ -80,19 +81,19 @@ def _parse_args() -> FilterConfig:
     parser.add_argument(
         "--report-path",
         type=Path,
-        default=REPORTS_DIR / "btris_patient_filter_report.csv",
+        default=script_output_dir(QC_DIR, __file__) / "btris_patient_filter_report.csv",
         help="Ruta del reporte por archivo.",
     )
     parser.add_argument(
         "--coverage-qc-path",
         type=Path,
-        default=REPORTS_DIR / "btris_patient_coverage_qc.csv",
+        default=script_output_dir(QC_DIR, __file__) / "btris_patient_coverage_qc.csv",
         help="Ruta del QC resumen de cobertura de pacientes.",
     )
     parser.add_argument(
         "--coverage-detail-path",
         type=Path,
-        default=REPORTS_DIR / "btris_patient_coverage_detail.csv",
+        default=script_output_dir(QC_DIR, __file__) / "btris_patient_coverage_detail.csv",
         help="Ruta del QC de cobertura a nivel de paciente.",
     )
     args = parser.parse_args()

@@ -9,7 +9,7 @@ import sys
 
 def test_list_steps_is_read_only_and_respects_dependency_order(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
-    shutil.copytree(root / "src", tmp_path / "src")
+    shutil.copytree(root / "src", tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
     result = subprocess.run(
         [sys.executable, "src/00_super_main.py", "--list-steps"],
         cwd=tmp_path,

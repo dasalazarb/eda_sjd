@@ -5,7 +5,7 @@ from pathlib import Path
 import pandas as pd
 
 from common import (
-    EDA_UNIFIED_REPORT_PATH,
+    TABLES_DIR,
     RAW_DIR,
     INTERMEDIATE_DIR,
     build_group_prefixed_columns,
@@ -20,7 +20,8 @@ from common import (
     save_parquet_and_csv,
     setup_logger,
     standardize_columns,
-    upsert_eda_sheets_xlsx,
+    script_output_dir,
+    write_eda_sheets_xlsx,
 )
 
 
@@ -161,7 +162,7 @@ def main() -> None:
             "15D_cols": len(df15.columns),
         },
     )
-    print_step(4, "Build baseline/input and clean/output EDA and append sheets to unified workbook")
+    print_step(4, "Build baseline/input and clean/output EDA")
     sheets = {}
     sheets = merge_sheet_dicts(
         sheets,
@@ -173,8 +174,8 @@ def main() -> None:
         build_targeted_eda_sheets(input15_baseline, "01_15D_input", "01_15D_input", consolidated=True),
     )
     sheets = merge_sheet_dicts(sheets, build_targeted_eda_sheets(df15, "01_15D_output", "01_15D_output", consolidated=True))
-    workbook = upsert_eda_sheets_xlsx(EDA_UNIFIED_REPORT_PATH, sheets)
-    logger.info("Updated unified EDA workbook: %s", workbook)
+    workbook = write_eda_sheets_xlsx(script_output_dir(TABLES_DIR, __file__) / "eda_summary.xlsx", sheets)
+    logger.info("Saved EDA workbook: %s", workbook)
 
 
 if __name__ == "__main__":

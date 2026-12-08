@@ -18,7 +18,7 @@ from common import (
     ANALYTIC_DIR,
     INTERMEDIATE_DIR,
     MISSING_TOKENS,
-    REPORTS_DIR,
+    EPISODE_CONFLICT_PATH,
     print_kv,
     print_script_overview,
     print_step,
@@ -32,7 +32,7 @@ MANIFEST_PATH = ANALYTIC_DIR / "clinical_episode_manifest.parquet"
 OUTPUT_BASE = (
     ANALYTIC_DIR / "visits_long_collapsed_by_clinical_episode_codebook_not_clean"
 )
-QC_DIR = REPORTS_DIR / "clinical_episode_collapse"
+QC_DIR = EPISODE_CONFLICT_PATH.parent
 OLD_COLLAPSE_PATH = (
     ANALYTIC_DIR / "visits_long_collapsed_by_interval_codebook_not_clean.parquet"
 )
@@ -848,7 +848,7 @@ def main() -> None:
     args.output_base.parent.mkdir(parents=True, exist_ok=True)
     args.qc_dir.mkdir(parents=True, exist_ok=True)
     save_parquet_and_csv(output, args.output_base, logger)
-    conflicts.to_csv(args.qc_dir / "09c_episode_variable_conflicts.csv", index=False)
+    conflicts.to_csv(args.qc_dir / EPISODE_CONFLICT_PATH.name, index=False)
     qc.to_csv(args.qc_dir / "09c_qc_summary.csv", index=False)
     build_row_counts(output).to_csv(
         args.qc_dir / "09c_episode_row_counts.csv", index=False

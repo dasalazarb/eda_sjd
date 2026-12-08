@@ -15,7 +15,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, INTERMEDIATE_DIR, REPORTS_DIR, setup_logger
+from common import ANALYTIC_DIR, INTERMEDIATE_DIR, QC_DIR, script_output_dir, setup_logger
 
 EXPECTED_PAIR_COUNT = 256
 ANCHOR_MATCH_DAYS = 10
@@ -2078,7 +2078,7 @@ def _parse_args() -> LabConfig:
         type=Path,
         default=ANALYTIC_DIR / "BTRIS" / "20_btris_lab_records_long.parquet",
     )
-    parser.add_argument("--report-dir", type=Path, default=REPORTS_DIR / "btris_labs")
+    parser.add_argument("--report-dir", type=Path, default=script_output_dir(QC_DIR, __file__))
     args = parser.parse_args()
     return LabConfig(
         args.spine_path,
@@ -2092,7 +2092,7 @@ def _parse_args() -> LabConfig:
 def main() -> None:
     """Run the laboratory preservation and QC pipeline."""
     config = _parse_args()
-    logger = setup_logger("20_btris_lab_records_long")
+    logger = setup_logger("20_btris_visit_date_match_report")
     reference = load_reference(config.reference_path)
     spine = pd.read_parquet(config.spine_path)
     labs_input, schema_qc, field_resolution_qc = _read_lab_files(config.btris_root)

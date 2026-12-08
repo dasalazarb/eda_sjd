@@ -11,14 +11,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, REPORTS_DIR, setup_logger
+from common import ANALYTIC_DIR, BASELINE_COMPARISON_PATH, setup_logger
 
 INPUT_PATH = (
     ANALYTIC_DIR
     / "visits_long_collapsed_by_clinical_episode_codebook_corrected.parquet"
 )
-OUTPUT_DIR = REPORTS_DIR / "clinical_baseline"
-COMPARISON_PATH = OUTPUT_DIR / "10_clinical_baseline_comparison.csv"
+OUTPUT_DIR = BASELINE_COMPARISON_PATH.parent
+COMPARISON_PATH = BASELINE_COMPARISON_PATH
 SUMMARY_PATH = OUTPUT_DIR / "10_clinical_baseline_qc_summary.csv"
 COMPARISON_SJD_PATH = OUTPUT_DIR / "10_clinical_baseline_comparison_sjd.csv"
 SUMMARY_SJD_PATH = OUTPUT_DIR / "10_clinical_baseline_qc_summary_sjd.csv"

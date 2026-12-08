@@ -7,7 +7,10 @@ import re
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, print_kv, print_script_overview, print_step, setup_logger
+from common import (
+    ANALYTIC_DIR, QC_DIR, TABLES_DIR, print_kv, print_script_overview,
+    print_step, script_output_dir, setup_logger,
+)
 
 ESSDAI_PREFIX_LEGACY = "essdai-_r__"
 ESSDAI_PREFIX_CANONICAL = "essdai__"
@@ -593,15 +596,19 @@ def run(config: MergeConfig) -> None:
     print_step(8, "Drop fully empty columns and write report")
     merged, dropped_empty_columns = _drop_fully_empty_columns(merged)
     config.output_base.parent.mkdir(parents=True, exist_ok=True)
-    empty_cols_report_path = config.output_base.parent / f"{config.output_base.name}_dropped_empty_columns.csv"
+    qc_dir = script_output_dir(QC_DIR, __file__)
+    tables_dir = script_output_dir(TABLES_DIR, __file__)
+    empty_cols_report_path = qc_dir / f"{config.output_base.name}_dropped_empty_columns.csv"
+    empty_cols_report_path.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame({"column_name": dropped_empty_columns}).to_csv(empty_cols_report_path, index=False)
     optional_overlap_report_path = (
-        config.output_base.parent / f"{config.output_base.name}_collapsed_15d_optional_value_overlap_report.xlsx"
+        qc_dir / f"{config.output_base.name}_collapsed_15d_optional_value_overlap_report.xlsx"
     )
     collapsed_optional_overlap_report.to_excel(optional_overlap_report_path, index=False)
     sjogrens_class_cohort_report_path = (
-        config.output_base.parent / f"{config.output_base.name}_sjogrens_class_patient_cohorts.csv"
+        tables_dir / f"{config.output_base.name}_sjogrens_class_patient_cohorts.csv"
     )
+    sjogrens_class_cohort_report_path.parent.mkdir(parents=True, exist_ok=True)
     sjogrens_class_patient_cohorts.to_csv(sjogrens_class_cohort_report_path, index=False)
 
     print_step(9, "Save outputs")

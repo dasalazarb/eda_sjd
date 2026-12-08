@@ -27,12 +27,12 @@ from typing import Iterable
 import pandas as pd
 from tqdm import tqdm
 
-from common import ANALYTIC_DIR, INTERMEDIATE_DIR, MISSING_TOKENS, REPORTS_DIR, setup_logger
+from common import ANALYTIC_DIR, INTERMEDIATE_DIR, MISSING_TOKENS, QC_DIR, script_output_dir, setup_logger
 
 INPUT_PATH = ANALYTIC_DIR / "visits_long.parquet"
 ROW_MAP_PATH = INTERMEDIATE_DIR / "clinical_episode_row_map.parquet"
 MANIFEST_PATH = ANALYTIC_DIR / "clinical_episode_manifest.parquet"
-QC_DIR = REPORTS_DIR / "clinical_episode_map"
+QC_DIR = script_output_dir(QC_DIR, __file__)
 MERGE_AUDIT_FILENAME = "08c_merge_decision_audit.csv"
 VALUE_CONFLICTS_FILENAME = "08c_value_conflicts.csv"
 MERGE_INCOMPATIBILITIES_FILENAME = "08c_merge_incompatibilities.csv"

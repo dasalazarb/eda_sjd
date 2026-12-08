@@ -19,13 +19,13 @@ from typing import Any, Mapping
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, REPORTS_DIR, setup_logger
+from common import ANALYTIC_DIR, QC_DIR, script_output_dir, setup_logger
 
 LAB_INPUT = ANALYTIC_DIR / "BTRIS" / "20_btris_lab_records_long.parquet"
 SPINE_INPUT = ANALYTIC_DIR / "clinical_episode_spine_sjd.parquet"
 LONG_OUTPUT = ANALYTIC_DIR / "BTRIS" / "20b_baseline_lab_selected_long.parquet"
 WIDE_OUTPUT = ANALYTIC_DIR / "BTRIS" / "20b_baseline_labs_patient_level.parquet"
-QC_DIR = REPORTS_DIR / "btris_labs" / "20b"
+QC_DIR = script_output_dir(QC_DIR, __file__)
 
 REQUIRED_LAB_COLUMNS = {
     "patient_id",
@@ -1721,7 +1721,7 @@ def run(
     for filename, report in reports.items():
         report.to_csv(qc_dir / filename, index=False)
     reports["20b_core_input_evidence_qc.csv"].to_csv(
-        qc_dir.parent / "20_core_interpretation_evidence_qc.csv", index=False
+        qc_dir / "20_core_interpretation_evidence_qc.csv", index=False
     )
     summary = reports["20b_baseline_lab_selection_summary.csv"]
     logger.info(

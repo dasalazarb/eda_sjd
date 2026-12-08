@@ -7,9 +7,9 @@ import pandas as pd
 
 from common import (
     ANALYTIC_DIR,
-    EDA_UNIFIED_REPORT_PATH,
+    TABLES_DIR,
     MISSING_TOKENS,
-    REPORTS_DIR,
+    QC_DIR,
     build_targeted_eda_sheets,
     merge_sheet_dicts,
     print_kv,
@@ -17,7 +17,8 @@ from common import (
     print_step,
     resolve_canonical_column,
     setup_logger,
-    upsert_eda_sheets_xlsx,
+    script_output_dir,
+    write_eda_sheets_xlsx,
 )
 
 MISSING_TOKEN_UPPER = {str(token).upper() for token in MISSING_TOKENS}
@@ -518,11 +519,13 @@ def main() -> None:
     conflict_examples = _build_conflict_examples(visits, group_cols, analysis_excluded_cols)
 
     print_step(5, "Export reports")
-    repeated_groups.to_csv(REPORTS_DIR / "interval_collapse_repeated_groups.csv", index=False)
-    window_stats.to_csv(REPORTS_DIR / "interval_collapse_window_stats.csv", index=False)
-    repeated_window_summary.to_csv(REPORTS_DIR / "interval_collapse_window_summary.csv", index=False)
-    variable_audit.to_csv(REPORTS_DIR / "interval_collapse_variable_audit.csv", index=False)
-    conflict_examples.to_csv(REPORTS_DIR / "interval_collapse_conflict_examples.csv", index=False)
+    qc_dir = script_output_dir(QC_DIR, __file__)
+    qc_dir.mkdir(parents=True, exist_ok=True)
+    repeated_groups.to_csv(qc_dir / "interval_collapse_repeated_groups.csv", index=False)
+    window_stats.to_csv(qc_dir / "interval_collapse_window_stats.csv", index=False)
+    repeated_window_summary.to_csv(qc_dir / "interval_collapse_window_summary.csv", index=False)
+    variable_audit.to_csv(qc_dir / "interval_collapse_variable_audit.csv", index=False)
+    conflict_examples.to_csv(qc_dir / "interval_collapse_conflict_examples.csv", index=False)
 
     if config.collapse:
         print_step(6, "Collapse to one row per patient-interval and save")
@@ -540,7 +543,7 @@ def main() -> None:
             visit_date_col=visit_date_col,
         )
         same_date_merge_report.to_csv(
-            REPORTS_DIR / "09_same_date_interval_merge_report.csv", index=False
+            qc_dir / "09_same_date_interval_merge_report.csv", index=False
         )
         collapsed.to_parquet(
             ANALYTIC_DIR / "visits_long_collapsed_by_interval_codebook_not_clean.parquet", index=False
@@ -573,7 +576,7 @@ def main() -> None:
         "same_date_interval_merge_report_rows": len(same_date_merge_report),
     }
     print_kv("Interval collapse audit", metrics)
-    print_step(7, "Append targeted EDA for visits/collapsed outputs to unified workbook")
+    print_step(7, "Build targeted EDA for visits and the collapsed dataset")
     sheets = {}
     sheets = merge_sheet_dicts(
         sheets,
@@ -589,8 +592,8 @@ def main() -> None:
                 consolidated=True,
             ),
         )
-    workbook = upsert_eda_sheets_xlsx(EDA_UNIFIED_REPORT_PATH, sheets)
-    logger.info("Updated unified EDA workbook: %s", workbook)
+    workbook = write_eda_sheets_xlsx(script_output_dir(TABLES_DIR, __file__) / "eda_summary.xlsx", sheets)
+    logger.info("Saved EDA workbook: %s", workbook)
 
     logger.info(
         "Saved reports: interval_collapse_{repeated_groups,window_stats,window_summary,variable_audit,conflict_examples}.csv"

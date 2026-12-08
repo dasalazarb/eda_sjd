@@ -10,7 +10,7 @@ data_analytic/clinical_episode_spine_all.parquet and .csv
     Complete clinical-episode spine for every patient.
 data_analytic/clinical_episode_spine_sjd.parquet and .csv
     Clinical-episode spine restricted to patients in the SjD cohort.
-reports/clinical_episode_spine/11_clinical_episode_spine_qc.parquet and .csv
+outputs/qc/11_build_clinical_episode_spine/11_clinical_episode_spine_qc.parquet and .csv
     One-row quality-control summary confirming episode preservation and counts.
 """
 
@@ -21,23 +21,20 @@ from pathlib import Path
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, REPORTS_DIR, setup_logger
+from common import ANALYTIC_DIR, BASELINE_COMPARISON_PATH, QC_DIR, script_output_dir, setup_logger
 
 INPUT_PATH = (
     ANALYTIC_DIR
     / "visits_long_collapsed_by_clinical_episode_codebook_corrected.parquet"
 )
-BASELINE_PATH = (
-    REPORTS_DIR / "clinical_baseline" / "10_clinical_baseline_comparison.csv"
-)
+BASELINE_PATH = BASELINE_COMPARISON_PATH
 OUTPUT_ALL_PATH = ANALYTIC_DIR / "clinical_episode_spine_all.parquet"
 OUTPUT_ALL_CSV_PATH = ANALYTIC_DIR / "clinical_episode_spine_all.csv"
 OUTPUT_SJD_PATH = ANALYTIC_DIR / "clinical_episode_spine_sjd.parquet"
 OUTPUT_SJD_CSV_PATH = ANALYTIC_DIR / "clinical_episode_spine_sjd.csv"
-QC_PATH = REPORTS_DIR / "clinical_episode_spine" / "11_clinical_episode_spine_qc.csv"
-QC_PARQUET_PATH = (
-    REPORTS_DIR / "clinical_episode_spine" / "11_clinical_episode_spine_qc.parquet"
-)
+SPINE_QC_DIR = script_output_dir(QC_DIR, __file__)
+QC_PATH = SPINE_QC_DIR / "11_clinical_episode_spine_qc.csv"
+QC_PARQUET_PATH = SPINE_QC_DIR / "11_clinical_episode_spine_qc.parquet"
 KEYS = ["patient_id", "clinical_episode_id"]
 EPISODE_STRUCTURE_COLUMNS = {
     *KEYS,
@@ -258,6 +255,10 @@ def main() -> None:
     logger.info("Reading finalized 09d episodes from %s", args.input_path)
     episodes = pd.read_parquet(args.input_path)
     logger.info("Reading step-10 patient baseline data from %s", args.baseline_path)
+    if not args.baseline_path.is_file():
+        raise FileNotFoundError(
+            f"Missing baseline comparison: {args.baseline_path}. Run 10_clinical_baseline_qc.py."
+        )
     baseline = pd.read_csv(
         args.baseline_path,
         dtype={"patient_id": str, "clinical_baseline_episode_id": str},

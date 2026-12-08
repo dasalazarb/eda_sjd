@@ -14,7 +14,10 @@ from typing import Iterable
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, INTERMEDIATE_DIR, REPORTS_DIR, setup_logger
+from common import (
+    ANALYTIC_DIR, EPISODE_CONFLICT_PATH, INTERMEDIATE_DIR, QC_DIR,
+    script_output_dir, setup_logger,
+)
 
 INPUT_PATH = (
     ANALYTIC_DIR
@@ -24,12 +27,12 @@ VISITS_PATH = ANALYTIC_DIR / "visits_long.parquet"
 ROW_MAP_PATH = INTERMEDIATE_DIR / "clinical_episode_row_map.parquet"
 MANIFEST_PATH = ANALYTIC_DIR / "clinical_episode_manifest.parquet"
 CONFLICT_PATH = (
-    REPORTS_DIR / "clinical_episode_collapse" / "09c_episode_variable_conflicts.csv"
+    EPISODE_CONFLICT_PATH
 )
 OUTPUT_BASE = (
     ANALYTIC_DIR / "visits_long_collapsed_by_clinical_episode_codebook_corrected"
 )
-QC_DIR = REPORTS_DIR / "clinical_episode_finalize"
+QC_DIR = script_output_dir(QC_DIR, __file__)
 
 FINAL_ANALYTIC_DROP_COLUMNS = {
     "time_24_hour",
@@ -1188,10 +1191,13 @@ def main() -> None:
         args.visits_path,
         args.row_map_path,
         args.manifest_path,
-        args.conflict_path,
     ):
         if not path.exists():
             raise FileNotFoundError(path)
+    if not args.conflict_path.is_file():
+        raise FileNotFoundError(
+            f"Missing conflicts: {args.conflict_path}. Run 09c_clinical_episode_collapse.py."
+        )
     before = pd.read_parquet(args.input_path)
     manifest = pd.read_parquet(args.manifest_path)
     conflicts = pd.read_csv(args.conflict_path)
