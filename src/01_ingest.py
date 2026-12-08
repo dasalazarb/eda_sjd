@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -8,6 +9,8 @@ from common import (
     INTERMEDIATE_DIR,
     RAW_DIR,
     TABLES_DIR,
+    QC_DIR,
+    OutputBatch,
     build_group_prefixed_columns,
     build_targeted_eda_sheets,
     drop_sensitive_name_columns,
@@ -19,11 +22,12 @@ from common import (
     print_script_overview,
     print_step,
     replace_empty_with_nan,
-    save_parquet_and_csv,
+    write_frame,
     script_output_dir,
     standardize_columns,
     write_eda_sheets_xlsx,
 )
+from _internal.manual_corrections import apply_manual_corrections, load_corrections
 
 
 def relabel_15d_optional_evaluations(df: pd.DataFrame, logger) -> pd.DataFrame:
@@ -112,7 +116,6 @@ def ingest_one(path: Path, source_protocol: str, logger) -> tuple[pd.DataFrame, 
             path.name,
         )
     df = replace_empty_with_nan(df)
-    df = parse_datetime_columns(df)
     df, dropped_name_cols = drop_sensitive_name_columns(df)
     if dropped_name_cols:
         logger.info("Removed sensitive name columns from %s: %s", path.name, dropped_name_cols)
@@ -152,11 +155,37 @@ def _run(summary: ExecutionSummary) -> None:
     print_step(1, "Read 11D and 15D raw files with two-row grouped headers")
     df11, input11_baseline = ingest_one(f11, "11D", logger)
     df15, input15_baseline = ingest_one(f15, "15D", logger)
+    corrections = load_corrections(RAW_DIR / "manual_corrections.local.json")
+    df11, df15, audit = apply_manual_corrections(df11, df15, corrections)
+    # Derive time fields from the corrected source, then apply the existing interval rule.
+    df11 = parse_datetime_columns(df11)
+    df15 = parse_datetime_columns(df15)
     df15 = relabel_15d_optional_evaluations(df15, logger)
+    summary.results.update(
+        manual_corrections_requested=len(corrections),
+        manual_corrections_applied=int(audit["status"].eq("APPLIED").sum()),
+        manual_corrections_unchanged=int(audit["status"].eq("UNCHANGED").sum()),
+    )
+    logger.info("Manual correction summary: %s", summary.results)
 
     print_step(2, "Save cleaned raw outputs to data_intermediate")
-    save_parquet_and_csv(df11, INTERMEDIATE_DIR / "11d_raw_enriched", logger)
-    save_parquet_and_csv(df15, INTERMEDIATE_DIR / "15d_raw_enriched", logger)
+    audit_path = script_output_dir(QC_DIR, __file__) / "manual_corrections_audit.csv"
+    def write_private_audit(path: Path) -> None:
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                       "w", encoding="utf-8", newline="") as stream:
+            audit.to_csv(stream, index=False)
+
+    with OutputBatch() as batch:
+        for name, frame in (("11d_raw_enriched", df11), ("15d_raw_enriched", df15)):
+            write_frame(frame, INTERMEDIATE_DIR / f"{name}.parquet", "datasets",
+                        format="parquet", batch=batch)
+            write_frame(frame, INTERMEDIATE_DIR / f"{name}.csv", "datasets", batch=batch)
+        if corrections or audit_path.exists():
+            batch.stage(audit_path, "QC", write_private_audit)
+        batch.publish()
+    if corrections or audit_path.exists():
+        audit_path.chmod(0o600)
+        logger.info("Private correction audit: %s", audit_path)
 
     summary.counts.update(visits=len(df11) + len(df15))
     print_step(3, "Print ingest metrics for traceability")

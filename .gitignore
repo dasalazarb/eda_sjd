@@ -19,3 +19,4 @@ restricted/
 *.log
 logs/
 *.html
+manual_corrections.local.json

@@ -1,0 +1,20 @@
+{
+    "corrections": [
+        {
+            "ids__patient_record_number": "EXAMPLE_ID",
+            "ids__interval_name": "EXAMPLE_INTERVAL",
+            "ids__visit_date": "2020-01-15",
+            "variable_to_fix": "essdai__essdai_total_score",
+            "correct_value": 12,
+            "reason": ""
+        },
+        {
+            "ids__patient_record_number": "EXAMPLE_ID",
+            "ids__interval_name": "EXAMPLE_INTERVAL",
+            "ids__visit_date": "2020-01-15",
+            "variable_to_fix": "esspri_questionnaire__dryness",
+            "correct_value": 4,
+            "reason": ""
+        }
+    ]
+}

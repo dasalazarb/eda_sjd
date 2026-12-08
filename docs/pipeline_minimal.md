@@ -20,7 +20,7 @@ Conserva una copia inmutable y hashes de estas fuentes. Trabaja con directorios 
 
 | Paso | Razón y salida usada |
 | --- | --- |
-| 01 | Normaliza CTDB, aplica el etiquetado de intervalos vigente y asigna linaje. |
+| 01 | Normaliza CTDB, asigna linaje, aplica correcciones manuales locales y luego deriva fechas y etiquetas de intervalo. |
 | 04 | Deduplica dentro de protocolo. Lee los dos productos de 01. |
 | 05 | Publica `visits_long` desde `deduped_visits`. |
 | 09 → 09b | Genera el colapso por intervalo y armoniza ESSDAI por la ruta anterior de 00. Preserva el archivo requerido por el importador y auditorías históricas de obj1. |
@@ -37,6 +37,35 @@ Para ejecutar un productor con sus rutas habituales, usa `python src/<script>.py
 09d lee `outputs/qc/09c_clinical_episode_collapse/09c_episode_variable_conflicts.csv` y 11 lee `outputs/qc/10_clinical_baseline_qc/10_clinical_baseline_comparison.csv`. Si falta una entrada, ejecuta su productor o indica explícitamente un archivo de prueba mediante la CLI.
 
 11 Codebook conserva su CLI independiente. Requiere el snapshot histórico y el codebook correspondiente. Sus candidatos CSV y Parquet están bajo `outputs/qc/11_codebook_value_audit/` y la CLI rechaza destinos que apunten a los dos archivos públicos de 09b.
+
+## Correcciones manuales de datos fuente
+
+El paso 01 lee opcionalmente `data_raw/manual_corrections.local.json` después de
+estandarizar los encabezados y asignar el linaje, antes de derivar fechas,
+renombrar intervalos 15D, deduplicar y construir episodios. Los Excel originales
+no se escriben. Copia `docs/manual_corrections.example.json` a la ruta local y
+reemplaza los ejemplos por los valores originales revisados; el archivo local
+está excluido de Git y debe mantenerse en el entorno autorizado.
+
+La combinación de `ids__patient_record_number`, `ids__interval_name` e
+`ids__visit_date` (YYYY-MM-DD) debe identificar exactamente una fila en el
+conjunto de ambos protocolos. Usa el identificador textual tal como queda en
+ingest, preservando ceros iniciales, y el intervalo anterior al renombrado de
+15D. Los selectores de todas las correcciones se resuelven contra los datos
+sin editar. `variable_to_fix` debe ser un campo fuente existente, no un
+nombre derivado de obj1. El identificador de paciente no se puede modificar.
+`correct_value` acepta un escalar JSON o null; `reason` es opcional.
+No se inventan componentes clínicos ni se fuerzan valores derivados.
+
+Un JSON ausente o vacío conserva el comportamiento habitual. Una coincidencia
+ausente o ambigua, un campo inválido o un destino duplicado abortan el paso
+antes de publicar los dos conjuntos enriquecidos. El QC privado
+`outputs/qc/01_ingest/manual_corrections_audit.csv` registra linaje, valores
+anterior/nuevo y motivo. Se sustituye por el lote actual (vacío si se retiran
+todas las correcciones); no se imprime información individual en el log.
+Mantén este archivo y el JSON fuera de Git y de cualquier exportación
+compartida. Ejecuta `src/00_super_main.py` para propagar los cambios y
+regenera posteriormente los productos dependientes de obj1.
 
 ## Entrega y control
 
