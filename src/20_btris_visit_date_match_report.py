@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 import pandas as pd
 
@@ -158,12 +159,29 @@ def main() -> None:
 
 def _run(config: LabConfig, run_summary: ExecutionSummary) -> None:
     logger = run_summary.logger
-    reference = load_reference(config.reference_path)
-    spine = pd.read_parquet(config.spine_path)
-    labs_input, schema_qc, field_resolution_qc = _read_lab_files(config.btris_root)
-    annotated = annotate_expected_pairs(labs_input, reference)
-    labs, ambiguous = attach_clinical_context(annotated, spine)
-    labs = recover_optional_episode_labs(labs, spine)
+    timings = {}
+
+    def timed(label, function, *args):
+        started = perf_counter()
+        logger.info("Starting %s", label)
+        try:
+            return function(*args)
+        finally:
+            elapsed = perf_counter() - started
+            timings[label] = round(elapsed, 3)
+            logger.info("%s finished after %.3f s", label, elapsed)
+
+    run_summary.results["stage_seconds"] = timings
+    reference = timed("reference", load_reference, config.reference_path)
+    spine = timed("clinical spine", pd.read_parquet, config.spine_path)
+    labs_input, schema_qc, field_resolution_qc = timed(
+        "lab reading and normalization", _read_lab_files, config.btris_root
+    )
+    annotated = timed("semantic annotation", annotate_expected_pairs, labs_input, reference)
+    labs, ambiguous = timed("strict temporal matching", attach_clinical_context, annotated, spine)
+    labs = timed("optional temporal recovery", recover_optional_episode_labs, labs, spine)
+    qc_started = perf_counter()
+    logger.info("Starting QC aggregation")
     coverage = build_cluster_coverage(labs, reference)
     alias_qc = build_alias_qc(labs)
     semantic_qc = build_semantic_mapping_qc(labs)
@@ -176,6 +194,10 @@ def _run(config: LabConfig, run_summary: ExecutionSummary) -> None:
     normal_range_token_qc = build_core_normal_range_token_qc(labs)
     reference_parse_qc = build_core_reference_range_parse_qc(labs)
     result_range_qc = build_core_result_range_relation_qc(labs)
+    timings["QC aggregation"] = round(perf_counter() - qc_started, 3)
+    logger.info("QC aggregation finished after %.3f s", timings["QC aggregation"])
+    publication_started = perf_counter()
+    logger.info("Starting serialization and publication")
     with OutputBatch() as files:
         write_frame(labs[
             [column for column in OUTPUT_COLUMNS if column in labs.columns]
@@ -290,6 +312,8 @@ def _run(config: LabConfig, run_summary: ExecutionSummary) -> None:
         )
         write_frame(summary, config.report_dir / "20_lab_record_summary.csv", batch=files)
         files.publish()
+    timings["serialization and publication"] = round(perf_counter() - publication_started, 3)
+    logger.info("Serialization and publication finished after %.3f s", timings["serialization and publication"])
 
     run_summary.counts.update(patients=labs["patient_id"].nunique(), records=len(labs))
     run_summary.results.update(summary.drop(columns=["min_lab_date", "max_lab_date"]).iloc[0].to_dict())

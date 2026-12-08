@@ -693,3 +693,40 @@ def test_lab_dates_retain_undated_records_and_flag_chronology():
     assert out.loc[1, "lab_date"] == pd.Timestamp("2020-01-03")
     missing = btris.normalize_lab_records(_raw([None, "invalid"]))
     assert missing["lab_date"].isna().all()
+
+
+def test_repeated_dates_keep_every_record_and_ambiguity_evidence():
+    spine = _spine().iloc[[0]].copy()
+    other = spine.assign(clinical_episode_id="e2")
+    spine = pd.concat([spine, other], ignore_index=True)
+    labs = btris.normalize_lab_records(_raw(["2020-01-02"] * 4 + [None]))
+    labs["order_name"] = ["A", "B", "C", "D", "E"]
+    labs["cluster_name"] = ["a", "b", "c", "d", "e"]
+    result, audit = btris.attach_clinical_context(labs, spine)
+    assert result["order_name"].tolist() == labs["order_name"].tolist()
+    assert result["episode_match_method"].tolist() == ["ambiguous"] * 4 + ["no_episode_match"]
+    assert audit["order_name"].tolist() == ["A", "B", "C", "D"]
+    assert audit["cluster_name"].tolist() == ["a", "b", "c", "d"]
+    assert audit["candidate_episode_id_1"].tolist() == ["e1"] * 4
+    assert audit["candidate_episode_id_2"].tolist() == ["e2"] * 4
+
+
+def test_optional_recovery_repeated_records_preserves_strict_occupancy():
+    labs = btris.normalize_lab_records(_raw(["2020-01-01", "2020-02-01",
+                                             "2020-02-01", "2020-02-01",
+                                             "2020-02-01"]))
+    labs["canonical_analyte"] = ["occupied", "occupied", "missing", "missing", pd.NA]
+    labs["order_name_original"] = " C3/C4 "
+    labs["cluster_name_original"] = "Complement C4 (Blood)"
+    matched, _ = btris.attach_clinical_context(labs, _spine())
+    result = btris.recover_optional_episode_labs(matched, _spine())
+    assert result["episode_match_method"].tolist() == [
+        "inside_episode_window", "no_episode_match", "extended_180d",
+        "extended_180d", "extended_180d",
+    ]
+    assert result.loc[[2, 3, 4], "matched_clinical_episode_id"].tolist() == ["e1"] * 3
+    assert result.loc[[2, 3, 4], "days_from_clinical_anchor"].tolist() == [31] * 3
+    assert matched["episode_match_method"].tolist() == [
+        "inside_episode_window", "no_episode_match", "no_episode_match",
+        "no_episode_match", "no_episode_match",
+    ]
