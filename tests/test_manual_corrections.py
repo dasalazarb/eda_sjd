@@ -128,3 +128,32 @@ def test_overlapping_date_list_and_single_date_rejected():
         apply_manual_corrections(a, b, [
             edit(ids__visit_date=["2020-01-15", "2020-01-16"]), edit()
         ])
+
+
+def test_diagnostic_reports_match_counts_without_identifiers():
+    a, b = multiple_dates()
+    with pytest.raises(ValueError) as error:
+        apply_manual_corrections(a, b, [
+            edit(ids__visit_date=["2020-01-15", "2020-01-18"])
+        ])
+    message = str(error.value)
+    assert "correction #1, date #2" in message
+    assert "found 0" in message
+    assert "patient=(1, 1)" in message
+    assert "patient+interval=(1, 1)" in message
+    assert "patient+date=(0, 0)" in message
+    assert "2020-01-18" not in message and "001" not in message
+
+
+def test_diagnostic_reports_ambiguous_date_counts():
+    a, b = source("11D"), source("15D")
+    with pytest.raises(ValueError, match=r"found 2.*patient\+interval\+date=\(1, 1\)"):
+        apply_manual_corrections(a, b, [edit()])
+
+
+def test_diagnostic_reports_missing_target_without_echoing_input():
+    a, b = multiple_dates()
+    with pytest.raises(ValueError) as error:
+        apply_manual_corrections(a, b, [edit("sensitive__unknown")])
+    assert "Target source column does not exist" in str(error.value)
+    assert "sensitive__unknown" not in str(error.value)

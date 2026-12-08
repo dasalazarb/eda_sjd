@@ -22,31 +22,38 @@ def load_corrections(path: Path) -> list:
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError("Duplicate JSON field")
+                raise CorrectionValidationError("Duplicate JSON field")
             result[key] = value
         return result
     try:
         data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     except (ValueError, UnicodeError):
-        raise ValueError("Invalid manual corrections JSON") from None
+        raise CorrectionValidationError("Invalid manual corrections JSON") from None
     if not isinstance(data, dict) or set(data) != {"corrections"} or not isinstance(data["corrections"], list):
-        raise ValueError("Expected a JSON object with a corrections list")
+        raise CorrectionValidationError("Expected a JSON object with a corrections list")
     return data["corrections"]
+
+
+class CorrectionValidationError(ValueError):
+    """A safe diagnostic that never contains source identifiers or cell values."""
 
 
 def _date(value):
     if not isinstance(value, str) or len(value) != 10:
-        raise ValueError("Use YYYY-MM-DD for visit dates")
-    parsed = date.fromisoformat(value)
+        raise CorrectionValidationError("Use YYYY-MM-DD for visit dates")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        raise CorrectionValidationError("Use a valid calendar date in YYYY-MM-DD format") from None
     if parsed.isoformat() != value:
-        raise ValueError("Use YYYY-MM-DD for visit dates")
+        raise CorrectionValidationError("Use YYYY-MM-DD for visit dates")
     return parsed
 
 
 def _value(value, series, name):
     if value is not None and (type(value) not in (str, int, float, bool)
                               or (type(value) is float and not math.isfinite(value))):
-        raise ValueError("Expected a finite JSON scalar or null")
+        raise CorrectionValidationError("Expected a finite JSON scalar or null")
     if value is None:
         return None
     if name == KEYS[2]:
@@ -54,22 +61,22 @@ def _value(value, series, name):
     dtype = series.dtype
     if dt.is_datetime64_any_dtype(dtype):
         if not isinstance(value, str):
-            raise ValueError("Datetime correction must be a string")
+            raise CorrectionValidationError("Datetime correction must be a string")
         return pd.Timestamp(value)
     if dt.is_bool_dtype(dtype):
         if type(value) is not bool:
-            raise ValueError("Expected a boolean")
+            raise CorrectionValidationError("Expected a boolean")
     elif dt.is_integer_dtype(dtype):
         if type(value) is not int:
-            raise ValueError("Expected an integer")
+            raise CorrectionValidationError("Expected an integer")
     elif dt.is_float_dtype(dtype):
         if type(value) not in (int, float):
-            raise ValueError("Expected a number")
+            raise CorrectionValidationError("Expected a number")
     elif dt.is_object_dtype(dtype) or dt.is_string_dtype(dtype):
         # Ingest normalizes object columns to stripped strings before this step.
         return str(value).strip()
     else:
-        raise ValueError("Unsupported source column type")
+        raise CorrectionValidationError("Unsupported source column type")
     return value
 
 
@@ -89,46 +96,66 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
     selectors = []
     for frame in frames:
         if not set(KEYS).issubset(frame.columns) or not frame.columns.is_unique:
-            raise ValueError("Missing or ambiguous source columns required by manual corrections")
+            raise CorrectionValidationError("Missing or ambiguous source columns required by manual corrections")
         if not frame.index.is_unique:
-            raise ValueError("Source row index must be unique")
+            raise CorrectionValidationError("Source row index must be unique")
         selectors.append((frame[KEYS[0]].astype("string"), frame[KEYS[1]].astype("string"),
                           pd.to_datetime(frame[KEYS[2]], errors="coerce", format="mixed").dt.date))
     edits = []
     seen = set()
     for n, item in enumerate(corrections, 1):
+        date_position = None
         try:
             if not isinstance(item, dict) or not FIELDS <= set(item) or set(item) - FIELDS - {"reason"}:
-                raise ValueError("Missing or unexpected fields")
+                raise CorrectionValidationError("Missing or unexpected fields")
             patient, interval, visit = (item[key] for key in KEYS)
             if not isinstance(patient, str) or not patient or not isinstance(interval, str) or not interval:
-                raise ValueError("Patient and original interval must be nonempty strings")
+                raise CorrectionValidationError("Patient and original interval must be nonempty strings")
             dates = visit if isinstance(visit, list) else [visit]
             if not dates:
-                raise ValueError("Visit date list cannot be empty")
-            dates = [_date(day) for day in dates]
+                raise CorrectionValidationError("Visit date list cannot be empty")
+            parsed_dates = []
+            for date_position, day in enumerate(dates, 1):
+                parsed_dates.append(_date(day))
+            dates = parsed_dates
+            date_position = None
             if len(set(dates)) != len(dates):
-                raise ValueError("Duplicate visit date")
+                raise CorrectionValidationError("Duplicate visit date")
             name = item["variable_to_fix"]
             reason = item.get("reason", "")
             if not isinstance(reason, str) or not isinstance(name, str) or "__" not in name or name == KEYS[0]:
-                raise ValueError("Expected an existing source field; patient identity is protected")
-            for visit in dates:
+                raise CorrectionValidationError("Expected an existing source field; patient identity is protected")
+            for date_position, visit in enumerate(dates, 1):
                 matches = [(i, idx) for i, (p, v, d) in enumerate(selectors)
                            for idx in p.index[(p.eq(patient) & v.eq(interval) & d.eq(visit)).fillna(False)]]
                 if len(matches) != 1:
-                    raise ValueError(f"Expected exactly one source row across both protocols; found {len(matches)}")
+                    patient_counts = [int(p.eq(patient).fillna(False).sum()) for p, v, d in selectors]
+                    interval_counts = [int((p.eq(patient) & v.eq(interval)).fillna(False).sum())
+                                       for p, v, d in selectors]
+                    date_counts = [int((p.eq(patient) & d.eq(visit)).fillna(False).sum())
+                                   for p, v, d in selectors]
+                    match_counts = [sum(i == j for i, _ in matches) for j in range(len(frames))]
+                    raise CorrectionValidationError(
+                        f"Expected exactly one source row; found {len(matches)}. "
+                        f"Counts (11D, 15D): patient={tuple(patient_counts)}, "
+                        f"patient+interval={tuple(interval_counts)}, "
+                        f"patient+date={tuple(date_counts)}, "
+                        f"patient+interval+date={tuple(match_counts)}. "
+                        "Use the original interval before 15D relabeling")
                 i, idx = matches[0]
                 if name not in frames[i].columns:
-                    raise ValueError("Target source column does not exist in the matched workbook")
+                    raise CorrectionValidationError("Target source column does not exist in the matched workbook")
                 if (i, idx, name) in seen:
-                    raise ValueError("Duplicate correction target")
+                    raise CorrectionValidationError("Duplicate correction target")
                 value = _value(item["correct_value"], frames[i][name], name)
                 seen.add((i, idx, name))
                 edits.append((n, i, idx, name, value, reason))
-        except (ValueError, TypeError, OverflowError):
-            # Do not include source values or patient identifiers in scheduler logs.
-            raise ValueError(f"Invalid manual correction #{n}; check fields, types and unique source match") from None
+        except (ValueError, TypeError, OverflowError) as error:
+            # Only emit messages explicitly constructed from safe text and counts.
+            position = f", date #{date_position}" if date_position is not None else ""
+            detail = str(error) if isinstance(error, CorrectionValidationError) else (
+                "Incompatible source value or type")
+            raise ValueError(f"Invalid manual correction #{n}{position}: {detail}") from None
     out = [frame.copy(deep=True) for frame in frames]
     audit = []
     for n, i, idx, name, value, reason in edits:
