@@ -136,30 +136,31 @@ def build_row_signatures(
     ]
     signatures: list[RowSignature] = []
     for position in range(len(rows)):
+        row = rows.iloc[position]
         informative_mask = 0
         for bit, column in enumerate(clinical_columns):
             if presence[column][position]:
                 informative_mask |= 1 << bit
         component_mask = 0
         for column, bit in component_bits.items():
-            if bool(rows.iloc[position][column]):
+            if bool(row[column]):
                 component_mask |= 1 << bit
         links = frozenset(
-            (column, str(rows.iloc[position][column]).strip())
+            (column, str(row[column]).strip())
             for column in link_columns
-            if has_information(pd.Series([rows.iloc[position][column]])).iloc[0]
+            if has_information(pd.Series([row[column]])).iloc[0]
         )
-        raw_date = rows.iloc[position]["collection_date"]
+        raw_date = row["collection_date"]
         signatures.append(
             RowSignature(
                 position=position,
-                patient_id=rows.iloc[position]["patient_id"],
-                row_id=rows.iloc[position]["row_id_raw"],
-                interval=rows.iloc[position]["interval_normalized"],
+                patient_id=row["patient_id"],
+                row_id=row["row_id_raw"],
+                interval=row["interval_normalized"],
                 date=None if pd.isna(raw_date) else pd.Timestamp(raw_date),
                 informative_mask=informative_mask,
                 component_mask=component_mask,
-                independent=any(_truthy_marker(rows.iloc[position][column]) for column in marker_columns),
+                independent=any(_truthy_marker(row[column]) for column in marker_columns),
                 explicit_links=links,
             )
         )
@@ -410,7 +411,8 @@ def assign_episodes(
             for position in optional_positions
             if _is_15d_optional(signatures[position].interval) and not signatures[position].independent
         ]
-        remaining = [position for position in optional_positions if position not in set(eligible_fifteen)]
+        eligible_set = set(eligible_fifteen)
+        remaining = [position for position in optional_positions if position not in eligible_set]
         direct_fifteen: list[list[int]] = []
         if eligible_fifteen and natural is not None:
             baseline_mask = natural.informative_mask
@@ -642,5 +644,8 @@ def assign_episodes(
 def propagate_episode_assignments(flagged_rows: pd.DataFrame, assigned_units: pd.DataFrame) -> pd.DataFrame:
     """Propagate assignment metadata without modifying original source values."""
     columns = ["row_id_raw", "clinical_episode_id", "assignment_rule", "merge_stage", "merge_rule", "manual_review_required", "manual_review_reason", "representative_interval", "representative_date", "episode_precedence", "optional_cluster_id", "optional_adjudication", "visit_type", "clinical_visit"]
-    result = flagged_rows.merge(assigned_units[columns], on="row_id_raw", how="left", validate="one_to_one").sort_values("_source_order")
+    # Runtime audit DataFrames in attrs are not merge inputs.
+    assignment_metadata = assigned_units.copy(deep=False)
+    assignment_metadata.attrs = {}
+    result = flagged_rows.merge(assignment_metadata[columns], on="row_id_raw", how="left", validate="one_to_one").sort_values("_source_order")
     result.attrs.update(assigned_units.attrs); return result

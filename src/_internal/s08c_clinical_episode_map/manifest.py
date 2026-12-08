@@ -19,7 +19,15 @@ from .preparation import (
 def build_manifest(assigned: pd.DataFrame, source_intervals: pd.DataFrame | None = None) -> pd.DataFrame:
     """Build one calculated manifest record per frozen episode."""
     del source_intervals; records = []
-    for (patient_id, episode_id), rows in assigned.groupby(["patient_id", "clinical_episode_id"], sort=True):
+    assigned = assigned.copy(deep=False)
+    assigned.attrs = {}
+    columns = [
+        "patient_id", "clinical_episode_id", "collection_date", "manual_review_required",
+        "manual_review_reason", "interval_name", "representative_interval",
+        "representative_date", "visit_type", "clinical_visit", "assignment_rule",
+        "merge_stage", "interval_normalized", "optional_adjudication", "optional_cluster_id",
+    ]
+    for (patient_id, episode_id), rows in assigned[columns].groupby(["patient_id", "clinical_episode_id"], sort=True):
         stats = _date_stats(rows); review = bool(rows["manual_review_required"].any() or (stats["span"] is not pd.NA and stats["span"] >= 365))
         reasons = _display(rows.loc[rows["manual_review_reason"].astype(str).ne(""), "manual_review_reason"])
         if stats["span"] is not pd.NA and stats["span"] >= 365: reasons = _display([reasons, "episode span >=365 days"])
@@ -31,8 +39,9 @@ def collapse_episode_rows(rows: pd.DataFrame) -> pd.Series:
     """Collapse an episode with principal-source precedence and conflict preservation."""
     ordered = rows.sort_values(["episode_precedence", "collection_date", "row_id_raw"], na_position="last"); representative = ordered["representative_interval"].iloc[0]
     primary = ordered.loc[ordered["interval_name"].eq(representative)]; secondary = ordered.loc[~ordered.index.isin(primary.index)]; collapsed = {}
+    secondary_intervals = _display(secondary["interval_name"])
     for column in _data_columns(rows):
-        collapsed[column], _ = resolve_preferred_value(collapse_values(primary[column]), collapse_values(secondary[column]), representative, _display(secondary["interval_name"]))
+        collapsed[column], _ = resolve_preferred_value(collapse_values(primary[column]), collapse_values(secondary[column]), representative, secondary_intervals)
     return pd.Series(collapsed)
 
 
@@ -42,6 +51,8 @@ def build_source_value_provenance(
     conflict_keys: pd.DataFrame | Iterable[tuple[object, str]] | None = None,
 ) -> pd.DataFrame:
     """Return source values, optionally restricted to exact conflict keys."""
+    assigned = assigned.copy(deep=False)
+    assigned.attrs = {}
     keys: set[tuple[object, str]] | None = None
     if conflict_keys is not None:
         if isinstance(conflict_keys, pd.DataFrame):
@@ -96,21 +107,22 @@ def build_source_value_provenance(
                 )[0]
     working = assigned.reset_index(drop=True)
     value_parts: list[pd.DataFrame] = []
+    keys_by_variable: dict[str, set[object]] = {}
+    if keys is not None:
+        for episode_id, variable in keys:
+            keys_by_variable.setdefault(variable, set()).add(episode_id)
+    metadata_columns = ["patient_id", "clinical_episode_id", "row_id_raw",
+                        "collection_date", "interval_name", "optional_cluster_id"]
     for variable in clinical_columns:
-        variable_rows = working
+        values = working[variable]
         if keys is not None:
-            episode_ids = {episode_id for episode_id, key_variable in keys if key_variable == variable}
-            variable_rows = working.loc[
-                working["clinical_episode_id"].isin(episode_ids)
-            ]
-        informative = variable_rows.loc[has_information(variable_rows[variable])]
+            values = values.loc[working["clinical_episode_id"].isin(keys_by_variable[variable])]
+        informative = values.loc[has_information(values)]
         if informative.empty:
             continue
-        part = informative[
-            ["patient_id", "clinical_episode_id", "row_id_raw", "collection_date", "interval_name", "optional_cluster_id"]
-        ].copy()
+        part = working.loc[informative.index, metadata_columns].copy()
         part["variable"] = variable
-        part["source_value"] = informative[variable]
+        part["source_value"] = informative
         value_parts.append(part)
     if not value_parts:
         return pd.DataFrame(columns=output_columns)

@@ -36,6 +36,8 @@ def build_optional_pair_qc(
     """Enrich frozen Optional pair decisions without changing assignments."""
     if pair_decisions.empty:
         return pair_decisions.copy()
+    assigned = assigned.copy(deep=False)
+    assigned.attrs = {}
     rows_by_id = {
         row_id: rows
         for row_id, rows in assigned.groupby("row_id_raw", sort=False)
@@ -86,6 +88,9 @@ def build_value_conflicts(assigned: pd.DataFrame) -> pd.DataFrame:
         "selected_value",
         "selection_rule",
     ]
+    # Do not propagate large runtime audit attrs into every group or Series.
+    assigned = assigned.copy(deep=False)
+    assigned.attrs = {}
     records = []
     clinical_columns = _data_columns(assigned)
     multi = assigned.loc[
@@ -100,12 +105,24 @@ def build_value_conflicts(assigned: pd.DataFrame) -> pd.DataFrame:
         )
         populated_counts = rows[clinical_columns].notna().sum(axis=0)
         candidate_columns = populated_counts.index[populated_counts.ge(2)]
+        representative = ordered["representative_interval"].iloc[0]
+        primary_mask = ordered["interval_name"].eq(representative)
+        detail_columns = ["collection_date", "interval_name", "interval_normalized",
+                          "row_id_raw", "merge_rule"]
+        if "source_protocol" in rows:
+            detail_columns.append("source_protocol")
         for column in candidate_columns:
-            populated = rows.loc[has_information(rows[column])]
-            if len(_unique_values(populated[column])) < 2: continue
-            representative = ordered["representative_interval"].iloc[0]
-            primary = ordered.loc[ordered["interval_name"].eq(representative), column]
-            secondary = ordered.loc[~ordered["interval_name"].eq(representative), column]
+            values = rows[column]
+            # A subset cannot add unique values. Only materialize details for
+            # candidates that could satisfy the original conflict definition.
+            if len(_unique_values(values)) < 2:
+                continue
+            informative = has_information(values)
+            if len(_unique_values(values.loc[informative])) < 2:
+                continue
+            populated = rows.loc[informative, [column, *detail_columns]]
+            primary = ordered.loc[primary_mask, column]
+            secondary = ordered.loc[~primary_mask, column]
             selected_value, _ = resolve_preferred_value(
                 collapse_values(primary),
                 collapse_values(secondary),
@@ -120,19 +137,26 @@ def build_value_conflicts(assigned: pd.DataFrame) -> pd.DataFrame:
 def build_date_discrepancies(assigned: pd.DataFrame, manifest: pd.DataFrame) -> pd.DataFrame:
     """Build temporal QC separately from clinical value conflicts."""
     records = []
+    assigned = assigned.copy(deep=False)
+    assigned.attrs = {}
     date_columns = [c for c in assigned if any(term in str(c).casefold() for term in DATE_TERMS) and c != "collection_date"]
-    episode_rows = {episode_id: rows for episode_id, rows in assigned.groupby("clinical_episode_id", sort=False)}
+    required = list(dict.fromkeys(["clinical_episode_id", "row_id_raw", *date_columns]))
+    episode_rows = {episode_id: rows for episode_id, rows in assigned[required].groupby("clinical_episode_id", sort=False)}
     for _, episode in manifest.iterrows():
         rows = episode_rows[episode["clinical_episode_id"]]
-        if episode["n_source_dates"] > 1 or any(rows[c].nunique(dropna=True) > 1 for c in date_columns):
-            records.append({"patient_id": episode["patient_id"], "clinical_episode_id": episode["clinical_episode_id"], "intervals": episode["intervals_involved"], "source_dates": episode["source_dates"], "source_row_ids": _display(rows["row_id_raw"]), "episode_span_days": episode["episode_span_days"], "date_discrepancy_detected": True, "possible_date_entry_error": episode["possible_date_entry_error"], "date_error_evidence": "same month/day in different years" if episode["possible_date_entry_error"] else "multiple source dates retained", "date_field_discrepancies": _display(c for c in date_columns if rows[c].nunique(dropna=True) > 1), "manual_review_required": episode["manual_review_required"]})
+        differing_fields = [c for c in date_columns if rows[c].nunique(dropna=True) > 1]
+        if episode["n_source_dates"] > 1 or differing_fields:
+            records.append({"patient_id": episode["patient_id"], "clinical_episode_id": episode["clinical_episode_id"], "intervals": episode["intervals_involved"], "source_dates": episode["source_dates"], "source_row_ids": _display(rows["row_id_raw"]), "episode_span_days": episode["episode_span_days"], "date_discrepancy_detected": True, "possible_date_entry_error": episode["possible_date_entry_error"], "date_error_evidence": "same month/day in different years" if episode["possible_date_entry_error"] else "multiple source dates retained", "date_field_discrepancies": _display(differing_fields), "manual_review_required": episode["manual_review_required"]})
     return pd.DataFrame(records)
 
 
 def build_long_interval_spans(assigned: pd.DataFrame, manifest: pd.DataFrame) -> pd.DataFrame:
     """Return every successfully merged episode spanning at least 365 days."""
     records = []
-    episode_rows = {episode_id: rows for episode_id, rows in assigned.groupby("clinical_episode_id", sort=False)}
+    assigned = assigned.copy(deep=False)
+    assigned.attrs = {}
+    required = ["clinical_episode_id", "row_id_raw", "collection_date"]
+    episode_rows = {episode_id: rows for episode_id, rows in assigned[required].groupby("clinical_episode_id", sort=False)}
     for _, episode in manifest.loc[manifest["long_interval_span_warning"]].iterrows():
         rows = episode_rows[episode["clinical_episode_id"]]
         records.append({"patient_id": episode["patient_id"], "clinical_episode_id": episode["clinical_episode_id"], "interval": episode["representative_interval"], "min_date": episode["episode_start_date"], "max_date": episode["episode_end_date"], "span_days": episode["episode_span_days"], "years": _display(rows["collection_date"].dropna().dt.year), "source_dates": episode["source_dates"], "source_row_ids": _display(rows["row_id_raw"]), "cross_year_merge": episode["cross_year_merge"], "possible_date_entry_error": episode["possible_date_entry_error"], "date_error_evidence": "same month/day in different years" if episode["possible_date_entry_error"] else "no reproducible digit-entry indicator", "manual_review_required": True})

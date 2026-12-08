@@ -379,3 +379,67 @@ def test_provenance_ignores_non_scalar_dataframe_attrs_during_concat() -> None:
         {"row_id_raw": 1, "variable": "esspri", "source_value": 5},
         {"row_id_raw": 2, "variable": "esspri", "source_value": 6},
     ]
+
+
+
+def test_conflict_prefilter_preserves_original_details_and_attrs() -> None:
+    """Identical, missing and conflicting values retain the original QC rules."""
+    _, assigned, manifest, _ = _run([
+        _row(1, INITIAL, "2024-01-01", essdai=3, esspri="NA", lab__stable=" same ", source_protocol="A"),
+        _row(2, INITIAL, "2024-01-02", essdai=7, esspri=0, lab__stable="same", source_protocol="B"),
+        _row(3, INITIAL, "2024-01-03", essdai=3, esspri=False, lab__stable=None, source_protocol="C"),
+        _row(4, SECOND, "2024-06-01", essdai=9, lab__stable="other"),
+    ])
+    from _internal.s08c_clinical_episode_map.preparation import (
+        _data_columns, _unique_values, has_information,
+    )
+    assigned.attrs["extra_audit"] = pd.DataFrame({"synthetic": [1, 2]})
+    before = assigned.copy(deep=True)
+    expected = []
+    for (_, episode_id), rows in assigned.groupby(["patient_id", "clinical_episode_id"], sort=True):
+        for column in _data_columns(assigned):
+            values = rows.loc[has_information(rows[column]), column]
+            if len(_unique_values(values)) >= 2:
+                expected.append((episode_id, column))
+    conflicts = EPISODES.build_value_conflicts(assigned)
+    assert list(conflicts[["clinical_episode_id", "variable"]].itertuples(index=False, name=None)) == expected
+    assert set(conflicts["variable"]) == {"essdai", "esspri"}
+    essdai = conflicts.set_index("variable").loc["essdai"]
+    assert essdai["source_values"] == "3 | 7"
+    assert essdai["source_row_ids"] == "1 | 2 | 3"
+    assert essdai["source_protocols"] == "A | B | C"
+    full = EPISODES.build_source_value_provenance(assigned)
+    selective = EPISODES.build_source_value_provenance(assigned, conflict_keys=conflicts)
+    keys = set(expected)
+    expected_full = full.loc[
+        [(episode, variable) in keys for episode, variable in
+         zip(full["clinical_episode_id"], full["variable"])]
+    ].sort_values(["variable", "row_id_raw"]).reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        selective.sort_values(["variable", "row_id_raw"]).reset_index(drop=True),
+        expected_full, check_dtype=False,
+    )
+    pd.testing.assert_frame_equal(EPISODES.build_manifest(assigned), manifest)
+    pd.testing.assert_frame_equal(assigned, before)
+    pd.testing.assert_frame_equal(assigned.attrs["extra_audit"], before.attrs["extra_audit"])
+
+
+def test_signature_fields_match_original_row_scalar_semantics() -> None:
+    source, provenance = EPISODES.prepare_visits(pd.DataFrame([
+        _row(1, INITIAL, "2024-01-01", essdai=0, evaluation_id=" E1 ", documented_new_visit="yes"),
+        _row(2, SECOND, None, esspri=False, evaluation_id="NA", documented_new_visit=False),
+    ]))
+    units = EPISODES.build_atomic_activity_units(EPISODES.add_presence_flags(source), provenance)
+    signatures, clinical_columns, component_bits = EPISODES.build_row_signatures(units)
+    for position, signature in enumerate(signatures):
+        row = units.iloc[position]
+        expected_mask = sum(1 << bit for bit, column in enumerate(clinical_columns)
+                            if EPISODES.has_information(units[column]).iloc[position])
+        assert signature.informative_mask == expected_mask
+        assert signature.component_mask == sum(1 << bit for column, bit in component_bits.items() if bool(row[column]))
+        assert signature.patient_id == row["patient_id"]
+        assert signature.row_id == row["row_id_raw"]
+    assert signatures[0].explicit_links == frozenset({("evaluation_id", "E1")})
+    assert signatures[0].independent
+    assert not signatures[1].explicit_links
+    assert not signatures[1].independent

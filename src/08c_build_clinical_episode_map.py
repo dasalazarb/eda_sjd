@@ -254,9 +254,14 @@ def _run(args: argparse.Namespace, run_summary: ExecutionSummary, files: OutputB
             "n_optional": int(source["interval_normalized"].map(_is_optional).sum()),
             "clinical_columns": len(clinical_columns),
         })
+        logger.info("[08c] PREPARATION DONE | rows=%d | clinical_columns=%d | seconds=%.2f",
+                    len(source), len(clinical_columns), metrics["presence_masks_seconds"])
+        checkpoint("preparation_complete")
         assigned_units = assign_episodes(
             units, include_pair_records=args.qc_mode == "full"
         )
+        logger.info("[08c] SIGNATURES | seconds=%.2f",
+                    assigned_units.attrs["performance_metrics"]["metadata_signatures_seconds"])
         assigned = propagate_episode_assignments(flagged, assigned_units)
         unassigned, multiplied = validate_final_assignments(source, assigned)
         if args.qc_mode == "full":
