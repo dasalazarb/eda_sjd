@@ -106,7 +106,7 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
     for n, item in enumerate(corrections, 1):
         date_position = None
         try:
-            if not isinstance(item, dict) or not FIELDS <= set(item) or set(item) - FIELDS - {"reason"}:
+            if not isinstance(item, dict) or not FIELDS <= set(item) or set(item) - FIELDS - {"reason", "apply_to_all_matches"}:
                 raise CorrectionValidationError("Missing or unexpected fields")
             patient, interval, visit = (item[key] for key in KEYS)
             if not isinstance(patient, str) or not patient or not isinstance(interval, str) or not interval:
@@ -123,12 +123,15 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
                 raise CorrectionValidationError("Duplicate visit date")
             name = item["variable_to_fix"]
             reason = item.get("reason", "")
+            apply_all = item.get("apply_to_all_matches", False)
+            if type(apply_all) is not bool:
+                raise CorrectionValidationError("apply_to_all_matches must be a JSON boolean")
             if not isinstance(reason, str) or not isinstance(name, str) or "__" not in name or name == KEYS[0]:
                 raise CorrectionValidationError("Expected an existing source field; patient identity is protected")
             for date_position, visit in enumerate(dates, 1):
                 matches = [(i, idx) for i, (p, v, d) in enumerate(selectors)
                            for idx in p.index[(p.eq(patient) & v.eq(interval) & d.eq(visit)).fillna(False)]]
-                if len(matches) != 1:
+                if not matches or (len(matches) > 1 and not apply_all):
                     patient_counts = [int(p.eq(patient).fillna(False).sum()) for p, v, d in selectors]
                     interval_counts = [int((p.eq(patient) & v.eq(interval)).fillna(False).sum())
                                        for p, v, d in selectors]
@@ -141,15 +144,16 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
                         f"patient+interval={tuple(interval_counts)}, "
                         f"patient+date={tuple(date_counts)}, "
                         f"patient+interval+date={tuple(match_counts)}. "
-                        "Use the original interval before 15D relabeling")
-                i, idx = matches[0]
-                if name not in frames[i].columns:
-                    raise CorrectionValidationError("Target source column does not exist in the matched workbook")
-                if (i, idx, name) in seen:
-                    raise CorrectionValidationError("Duplicate correction target")
-                value = _value(item["correct_value"], frames[i][name], name)
-                seen.add((i, idx, name))
-                edits.append((n, i, idx, name, value, reason))
+                        "Use the original interval before 15D relabeling. "
+                        "For reviewed multiple matches, set apply_to_all_matches to true")
+                for i, idx in matches:
+                    if name not in frames[i].columns:
+                        raise CorrectionValidationError("Target source column does not exist in the matched workbook")
+                    if (i, idx, name) in seen:
+                        raise CorrectionValidationError("Duplicate correction target")
+                    value = _value(item["correct_value"], frames[i][name], name)
+                    seen.add((i, idx, name))
+                    edits.append((n, i, idx, name, value, reason))
         except (ValueError, TypeError, OverflowError) as error:
             # Only emit messages explicitly constructed from safe text and counts.
             position = f", date #{date_position}" if date_position is not None else ""

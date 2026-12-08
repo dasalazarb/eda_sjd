@@ -49,11 +49,14 @@ está excluido de Git y debe mantenerse en el entorno autorizado.
 
 La combinación de `ids__patient_record_number`, `ids__interval_name` e
 `ids__visit_date` debe identificar exactamente una fila por fecha en el
-conjunto de ambos protocolos. Este último campo admite una fecha YYYY-MM-DD
+conjunto de ambos protocolos, salvo autorización explícita con
+`apply_to_all_matches: true` (booleano JSON). Este último campo admite una fecha YYYY-MM-DD
 como string o una lista no vacía de fechas distintas en ese mismo formato.
-Cada fecha recibe el mismo `correct_value` y se audita por separado. Si una
-fecha no tiene coincidencia única o se repite un destino entre entradas,
-se rechaza todo el lote. El resumen distingue entradas JSON de celdas solicitadas. Usa el identificador textual tal como queda en
+Cada fila autorizada recibe el mismo `correct_value` y se audita por separado.
+Una fecha sin coincidencias, múltiples coincidencias sin autorización o un
+destino repetido entre entradas rechazan todo el lote. Por defecto,
+`apply_to_all_matches` es false; usar true solo tras revisar que el mismo
+valor es correcto para todas las filas coincidentes. El resumen distingue entradas JSON de celdas solicitadas. Usa el identificador textual tal como queda en
 ingest, preservando ceros iniciales, y el intervalo anterior al renombrado de
 15D. Los selectores de todas las correcciones se resuelven contra los datos
 sin editar. `variable_to_fix` debe ser un campo fuente existente, no un
@@ -62,7 +65,7 @@ nombre derivado de obj1. El identificador de paciente no se puede modificar.
 No se inventan componentes clínicos ni se fuerzan valores derivados.
 
 Un JSON ausente o vacío conserva el comportamiento habitual. Una coincidencia
-ausente o ambigua, un campo inválido o un destino duplicado abortan el paso
+ausente o ambigua sin autorización, un campo inválido o un destino duplicado abortan el paso
 antes de publicar los dos conjuntos enriquecidos. El QC privado
 `outputs/qc/01_ingest/manual_corrections_audit.csv` registra linaje, valores
 anterior/nuevo y motivo. Se sustituye por el lote actual (vacío si se retiran

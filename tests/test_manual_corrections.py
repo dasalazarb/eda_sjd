@@ -157,3 +157,56 @@ def test_diagnostic_reports_missing_target_without_echoing_input():
         apply_manual_corrections(a, b, [edit("sensitive__unknown")])
     assert "Target source column does not exist" in str(error.value)
     assert "sensitive__unknown" not in str(error.value)
+
+
+def test_explicit_all_matches_across_dates_and_protocols():
+    a, b = multiple_dates()
+    duplicate = b.copy()
+    duplicate["row_id_raw"] = "15D_0000001"
+    b = pd.concat([b, duplicate], ignore_index=True)
+    x, y, audit = apply_manual_corrections(a, b, [
+        edit("esspri_questionnaire__dryness", 4,
+             ids__visit_date=["2020-01-15", "2020-01-16"],
+             apply_to_all_matches=True)
+    ])
+    assert x["esspri_questionnaire__dryness"].tolist() == [4]
+    assert y["esspri_questionnaire__dryness"].tolist() == [4, 4]
+    assert audit.row_id_raw.tolist() == ["11D_0000000", "15D_0000000", "15D_0000001"]
+    assert audit.status.tolist() == ["APPLIED"] * 3
+    assert audit.correction_number.tolist() == [1] * 3
+    assert a["esspri_questionnaire__dryness"].tolist() == [7]
+    assert b["esspri_questionnaire__dryness"].tolist() == [7, 7]
+
+
+def test_explicit_all_matches_same_date_both_protocols():
+    a, b = source("11D"), source("15D")
+    x, y, audit = apply_manual_corrections(a, b, [edit(apply_to_all_matches=True)])
+    assert x["essdai__essdai_total_score"].tolist() == ["12"]
+    assert y["essdai__essdai_total_score"].tolist() == ["12"]
+    assert len(audit) == 2
+
+
+@pytest.mark.parametrize("flag", [False, "true", 1, None])
+def test_all_matches_requires_explicit_boolean_true(flag):
+    with pytest.raises(ValueError, match="correction #1"):
+        apply_manual_corrections(source("11D"), source("15D"),
+                                 [edit(apply_to_all_matches=flag)])
+
+
+def test_all_matches_still_rejects_missing_date():
+    a, b = source("11D"), source("15D")
+    with pytest.raises(ValueError, match="date #2.*found 0"):
+        apply_manual_corrections(a, b, [
+            edit(ids__visit_date=["2020-01-15", "2020-01-18"],
+                 apply_to_all_matches=True)
+        ])
+    assert a["essdai__essdai_total_score"].tolist() == ["3"]
+    assert b["essdai__essdai_total_score"].tolist() == ["3"]
+
+
+def test_all_matches_still_rejects_overlapping_targets():
+    a, b = source("11D"), source("15D")
+    with pytest.raises(ValueError, match="correction #2.*Duplicate correction target"):
+        apply_manual_corrections(a, b, [
+            edit(apply_to_all_matches=True), edit(apply_to_all_matches=True)
+        ])
