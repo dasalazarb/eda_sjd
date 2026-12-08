@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
 import re
-import shutil
+import resource
+import stat
+import sys
+import traceback
 import warnings
 import zipfile
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from datetime import datetime
 from pathlib import Path
-from typing import Iterable
+from time import perf_counter, process_time
 from uuid import uuid4
 
 import numpy as np
@@ -18,28 +27,50 @@ ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = ROOT / "data_raw"
 INTERMEDIATE_DIR = ROOT / "data_intermediate"
 ANALYTIC_DIR = ROOT / "data_analytic"
-REPORTS_DIR = ROOT / "reports"
-EDA_UNIFIED_REPORT_PATH = REPORTS_DIR / "eda_unificado.xlsx"
-LOGS_DIR = ROOT / "logs"
-LOG_FILE = LOGS_DIR / "pipeline.log"
+OUTPUTS_DIR = ROOT / "outputs"
+TABLES_DIR = OUTPUTS_DIR / "tables"
+FIGURES_DIR = OUTPUTS_DIR / "figures"
+QC_DIR = OUTPUTS_DIR / "qc"
+REPORTS_DIR = OUTPUTS_DIR / "reports"
+LOGS_DIR = OUTPUTS_DIR / "logs"
 
 MISSING_TOKENS = {"", " ", "NA", "N/A", "NULL", "NONE", "NAN", "NaN", "na", "n/a"}
 
 
-def ensure_dirs() -> None:
-    for p in [RAW_DIR, INTERMEDIATE_DIR, ANALYTIC_DIR, REPORTS_DIR, LOGS_DIR]:
-        p.mkdir(parents=True, exist_ok=True)
+def script_output_dir(category_dir: Path, script_file: str | Path) -> Path:
+    """Return the output directory owned by a producer."""
+    return category_dir / Path(script_file).stem
+
+
+EPISODE_CONFLICT_PATH = (
+    script_output_dir(QC_DIR, "09c_clinical_episode_collapse")
+    / "09c_episode_variable_conflicts.csv"
+)
+BASELINE_COMPARISON_PATH = (
+    script_output_dir(QC_DIR, "10_clinical_baseline_qc")
+    / "10_clinical_baseline_comparison.csv"
+)
 
 
 def setup_logger(name: str) -> logging.Logger:
-    ensure_dirs()
+    log_path = script_output_dir(LOGS_DIR, name) / "execution.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
-    logger.handlers.clear()
+    logger.propagate = False
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
 
     fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 
-    fh = logging.FileHandler(LOG_FILE, mode="a", encoding="utf-8")
+    fh = logging.FileHandler(log_path, mode="a", encoding="utf-8")
+    try:
+        fcntl.flock(fh.stream.fileno(), fcntl.LOCK_EX)
+        fh.stream.truncate(0)
+    except BaseException:
+        fh.close()
+        raise
     fh.setFormatter(fmt)
     logger.addHandler(fh)
 
@@ -48,6 +79,211 @@ def setup_logger(name: str) -> logging.Logger:
     logger.addHandler(sh)
 
     return logger
+
+
+class ExecutionSummary(logging.Filter):
+    """Record aggregate metrics and files produced by one attempt."""
+
+    def __init__(self, logger: logging.Logger, mode: str) -> None:
+        super().__init__()
+        self.logger = logger
+        self.mode = mode
+        self.counts: dict[str, int] = {}
+        self.results: dict[str, object] = {}
+        self.outputs: dict[Path, tuple[str, str]] = {}
+        self.warnings: Counter[str] = Counter()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno == logging.WARNING:
+            self.warnings[record.getMessage()] += 1
+        return True
+
+    def finish(
+        self, started: datetime, elapsed: float, cpu: float, failed: bool,
+    ) -> None:
+        logger = self.logger
+        logger.info("Script: %s", logger.name)
+        logger.info("Mode: %s", self.mode)
+        logger.info("Started: %s", started.isoformat(timespec="seconds"))
+        logger.info("Finished: %s", datetime.now().astimezone().isoformat(timespec="seconds"))
+        logger.info("Duration: %.3f s", elapsed)
+        allocation = {
+            key: os.environ[key]
+            for key in ("SLURM_CPUS_PER_TASK", "SLURM_MEM_PER_NODE", "SLURM_MEM_PER_CPU", "SLURM_GPUS")
+            if os.environ.get(key)
+        }
+        logger.info("Resources allocated: %s", allocation or "N/A")
+        logger.info("CPU consumption: %.3f CPU s (process only)", cpu)
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss_mib = rss / (1024**2 if sys.platform == "darwin" else 1024)
+        logger.info("Peak RAM: %.2f MiB (process only)", rss_mib)
+        logger.info("GPU consumption: N/A")
+        logger.info(
+            "Patients / visits / episodes / variables / records: %s", self.counts or "N/A"
+        )
+        logger.info("Results: %s", self.results or "N/A")
+        published = Counter(
+            category for category, state in self.outputs.values() if state == "published"
+        )
+        logger.info(
+            "Datasets / tables / figures / reports / QC: %s",
+            {category: published[category] for category in ("datasets", "tables", "figures", "reports", "QC")},
+        )
+        logger.info("Output paths:")
+        for path, (category, state) in self.outputs.items():
+            logger.info("  [%s; %s] %s", state, category, path)
+        logger.info("Warnings: %d %s", self.warnings.total(), dict(self.warnings))
+        status = "FAILED" if failed else ("WARNING" if self.warnings else "SUCCESS")
+        logger.info("Status: %s", status)
+
+
+_CURRENT_EXECUTION: ContextVar[ExecutionSummary | None] = ContextVar(
+    "current_execution", default=None,
+)
+
+
+@contextmanager
+def execution(script_file: str | Path, *, mode: str | None = None) -> Iterator[ExecutionSummary]:
+    """Log an attempt and preserve its exit status."""
+    started = datetime.now().astimezone()
+    wall_start, cpu_start = perf_counter(), process_time()
+    mode = mode or ("DEFAULT" if len(sys.argv) == 1 else "CLI")
+    summary = ExecutionSummary(setup_logger(Path(script_file).stem), mode)
+    logger = summary.logger
+    logger.addFilter(summary)
+    token = _CURRENT_EXECUTION.set(summary)
+    failed = False
+    record_output(script_output_dir(LOGS_DIR, script_file) / "execution.log", "logs")
+
+    with warnings.catch_warnings():
+        show_warning = warnings.showwarning
+
+        def count_warning(message, category, filename, lineno, file=None, line=None):
+            summary.warnings[category.__name__] += 1
+            show_warning(message, category, filename, lineno, file=file, line=line)
+
+        warnings.showwarning = count_warning
+        try:
+            yield summary
+        except BaseException as error:
+            failed = True
+            # Traceback locations are useful in a shared log. Exception values may
+            # contain identifiers or raw field values, so leave them out of the log.
+            locations = "".join(traceback.format_tb(error.__traceback__))
+            logger.error("%s%s", locations, type(error).__name__)
+            raise
+        finally:
+            _CURRENT_EXECUTION.reset(token)
+            logger.removeFilter(summary)
+            try:
+                summary.finish(started, perf_counter() - wall_start, process_time() - cpu_start, failed)
+            finally:
+                for handler in logger.handlers[:]:
+                    logger.removeHandler(handler)
+                    handler.close()
+
+
+def record_output(path: Path, category: str, state: str = "published") -> None:
+    """Register a prepared or written file in the current attempt."""
+    summary = _CURRENT_EXECUTION.get()
+    if summary is not None:
+        summary.outputs[path.absolute()] = (category, state)
+
+
+class OutputBatch:
+    """Prepare related files locally, then replace them with rollback on errors."""
+
+    def __init__(self) -> None:
+        self._prepared: dict[Path, tuple[Path, str]] = {}
+
+    def __enter__(self) -> OutputBatch:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        for temporary, _ in self._prepared.values():
+            temporary.unlink(missing_ok=True)
+
+    def stage(
+        self, path: Path, category: str, write: Callable[[Path], object],
+    ) -> Path:
+        """Serialize a file beside its destination before any replacement."""
+        path = path.parent.resolve() / path.name
+        if path in self._prepared:
+            raise ValueError(f"Repeated output destination: {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
+        try:
+            write(temporary)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+        self._prepared[path] = (temporary, category)
+        record_output(path, category, "prepared")
+        return temporary
+
+    def publish(self) -> None:
+        """Hold directory locks across backup, replacement, and any rollback."""
+        with ExitStack() as stack:
+            for directory in sorted({path.parent for path in self._prepared}):
+                descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                stack.callback(os.close, descriptor)
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            backups: dict[Path, Path] = {}
+            replaced: list[Path] = []
+            preserve: set[Path] = set()
+            try:
+                for path in self._prepared:
+                    if path.exists() or path.is_symlink():
+                        backup = path.with_name(f".{path.name}.{uuid4().hex}.backup")
+                        os.link(path, backup, follow_symlinks=False)
+                        backups[path] = backup
+                for path, (temporary, _) in self._prepared.items():
+                    if path in backups and not path.is_symlink():
+                        temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+                    os.replace(temporary, path)
+                    replaced.append(path)
+            except BaseException as error:
+                for path in reversed(replaced):
+                    backup = backups.get(path)
+                    try:
+                        if backup is None:
+                            path.unlink()
+                        else:
+                            os.replace(backup, path)
+                    except OSError:
+                        if backup is not None:
+                            preserve.add(backup)
+                        error.add_note(f"Rollback failed for {path}; backup: {backup}")
+                        record_output(path, self._prepared[path][1], "rollback failed")
+                raise
+            finally:
+                for backup in backups.values():
+                    if backup not in preserve:
+                        backup.unlink(missing_ok=True)
+        for path, (_, category) in self._prepared.items():
+            record_output(path, category)
+
+
+def write_output(
+    path: Path, category: str, write: Callable[[Path], object],
+    *, batch: OutputBatch | None = None,
+) -> Path:
+    """Write one file, or prepare it as part of a related group."""
+    if batch is not None:
+        return batch.stage(path, category, write)
+    with OutputBatch() as files:
+        files.stage(path, category, write)
+        files.publish()
+    return path
+
+
+def write_frame(
+    frame: pd.DataFrame, path: Path, category: str = "QC",
+    *, format: str = "csv", batch: OutputBatch | None = None,
+) -> Path:
+    """Serialize an existing DataFrame and track the resulting file."""
+    write = {"csv": frame.to_csv, "parquet": frame.to_parquet, "xlsx": frame.to_excel}[format]
+    return write_output(path, category, lambda temporary: write(temporary, index=False), batch=batch)
 
 
 def _make_unique_columns(columns: pd.Index) -> pd.Index:
@@ -142,8 +378,11 @@ def parse_datetime_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def save_parquet_and_csv(df: pd.DataFrame, base_path: Path, logger: logging.Logger) -> None:
-    df.to_parquet(base_path.with_suffix(".parquet"), index=False)
-    df.to_csv(base_path.with_suffix(".csv"), index=False)
+    category = "QC" if base_path.is_relative_to(QC_DIR) else "datasets"
+    with OutputBatch() as files:
+        write_frame(df, base_path.with_suffix(".parquet"), category, format="parquet", batch=files)
+        write_frame(df, base_path.with_suffix(".csv"), category, batch=files)
+        files.publish()
     logger.info("Saved %s.{parquet,csv} rows=%d cols=%d", base_path, len(df), len(df.columns))
 
 
@@ -187,17 +426,6 @@ TARGETED_EDA_REPORT_TO_SHEET_MAP = {
     "date_stats": "date_stats",
 }
 
-# Hojas globales que se consolidan entre corridas (append lógico vía concat).
-# Se incluyen explícitamente para dejar claro el alcance esperado.
-CONSOLIDATED_EDA_SHEETS = {
-    "data_summary",
-    "missing",
-    "cat_dist",
-    "visit_dist",
-    "date_stats",
-}
-
-
 def _normalize_columns_for_concat(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     normalized_cols = pd.Index([str(col).strip() for col in out.columns])
@@ -208,8 +436,8 @@ def _normalize_columns_for_concat(df: pd.DataFrame) -> pd.DataFrame:
 def _concat_aligned_by_column_name(existing_df: pd.DataFrame, new_df: pd.DataFrame) -> pd.DataFrame:
     """Concatena alineando por nombre de columna.
 
-    Cuando una corrida trae columnas nuevas o faltantes frente a corridas previas,
-    se reindexan ambos DataFrames a la unión de columnas. Pandas completa celdas
+    Cuando los datasets de una ejecución tienen columnas distintas, se
+    reindexan ambos DataFrames a la unión de columnas. Pandas completa celdas
     ausentes con NaN automáticamente.
     """
     left = _normalize_columns_for_concat(existing_df)
@@ -239,96 +467,38 @@ def merge_sheet_dicts(
     return merged
 
 
-def upsert_eda_sheets_xlsx(
-    workbook_path: Path | str = EDA_UNIFIED_REPORT_PATH,
-    sheets_dict: dict[str, pd.DataFrame] | None = None,
+def write_eda_sheets_xlsx(
+    workbook_path: Path | str,
+    sheets_dict: dict[str, pd.DataFrame],
 ) -> Path:
-    """Add or replace EDA worksheets while preserving recoverability.
-
-    Existing workbooks are copied to a temporary file and the updated copy is
-    atomically installed only after ``openpyxl`` has successfully written it.
-    If an existing workbook is corrupt, it is preserved beside the replacement
-    with a ``.corrupt`` suffix before a new workbook is created.
-
-    Parameters
-    ----------
-    workbook_path : Path or str
-        Destination Excel workbook.
-    sheets_dict : dict[str, pd.DataFrame] or None
-        DataFrames keyed by requested worksheet name.
-
-    Returns
-    -------
-    Path
-        Path to the updated workbook.
-    """
-    ensure_dirs()
+    """Write a complete workbook for the current run and validate it before publishing."""
     workbook = Path(workbook_path)
-    workbook.parent.mkdir(parents=True, exist_ok=True)
-
     if not sheets_dict:
         return workbook
 
-    normalized_names = _make_unique_sheet_names(sheets_dict.keys())
-    existing_sheet_names: set[str] = set()
-    existing_consolidated: dict[str, pd.DataFrame] = {}
-    workbook_is_valid = False
-    if workbook.exists():
-        try:
-            with pd.ExcelFile(workbook, engine="openpyxl") as excel_file:
-                existing_sheet_names = set(excel_file.sheet_names)
-                consolidated_names = {
-                    normalized_names[str(name)]
-                    for name in sheets_dict
-                    if normalized_names[str(name)] in CONSOLIDATED_EDA_SHEETS
-                    and normalized_names[str(name)] in existing_sheet_names
-                }
-                existing_consolidated = {
-                    name: pd.read_excel(excel_file, sheet_name=name)
-                    for name in consolidated_names
-                }
-            workbook_is_valid = True
-        except (zipfile.BadZipFile, KeyError, OSError, ValueError) as exc:
+    normalized_names = _make_unique_sheet_names(sheets_dict)
+
+    def write(temporary: Path) -> None:
+        with pd.ExcelWriter(temporary, engine="openpyxl") as writer:
+            for name, frame in sheets_dict.items():
+                frame.to_excel(writer, sheet_name=normalized_names[name], index=False)
+        with pd.ExcelFile(temporary, engine="openpyxl") as written:
+            if written.sheet_names != list(normalized_names.values()):
+                raise ValueError(f"Unexpected sheet names in {workbook}")
+
+    with OutputBatch() as files:
+        files.stage(workbook, "tables", write)
+        if workbook.is_file() and not zipfile.is_zipfile(workbook):
             backup = workbook.with_name(f"{workbook.name}.corrupt")
             counter = 1
             while backup.exists():
                 backup = workbook.with_name(f"{workbook.name}.corrupt.{counter}")
                 counter += 1
-            shutil.copy2(workbook, backup)
-            warnings.warn(
-                f"Could not read {workbook} ({exc}). Preserved the corrupt "
-                f"workbook as {backup} and created a new workbook.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-
-    temporary_workbook = workbook.with_name(
-        f".{workbook.stem}.{uuid4().hex}.tmp{workbook.suffix}"
-    )
-    if workbook_is_valid:
-        shutil.copy2(workbook, temporary_workbook)
-
-    writer_mode = "a" if workbook_is_valid else "w"
-    writer_kwargs: dict[str, object] = {"engine": "openpyxl", "mode": writer_mode}
-    if writer_mode == "a":
-        writer_kwargs["if_sheet_exists"] = "replace"
-
-    try:
-        with pd.ExcelWriter(temporary_workbook, **writer_kwargs) as writer:
-            for original_name, df in sheets_dict.items():
-                sheet_name = normalized_names[str(original_name)]
-                if sheet_name in existing_consolidated:
-                    df = _concat_aligned_by_column_name(
-                        existing_consolidated[sheet_name], df
-                    )
-                df.to_excel(writer, sheet_name=sheet_name, index=False)
-        os.replace(temporary_workbook, workbook)
-    finally:
-        temporary_workbook.unlink(missing_ok=True)
-
+            os.link(workbook, backup)
+            record_output(backup, "tables", "corruption evidence")
+            warnings.warn(f"Preserved the corrupt workbook as {backup}", RuntimeWarning, stacklevel=2)
+        files.publish()
     return workbook
-
-
 
 
 def drop_sensitive_name_columns(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
@@ -742,6 +912,9 @@ def build_targeted_eda_sheets(
 
 
 def print_kv(title: str, kv: dict[str, object]) -> None:
+    summary = _CURRENT_EXECUTION.get()
+    if summary is not None:
+        summary.results[title] = kv
     print(f"\n=== {title} ===")
     for k, v in kv.items():
         print(f"- {k}: {v}")

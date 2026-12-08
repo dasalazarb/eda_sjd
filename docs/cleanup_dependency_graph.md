@@ -41,7 +41,7 @@ obj1 Step 10 → Pharma, Graph, Longitudinal Graph y análisis internos
 ## Dependencias condicionales y antiguas
 
 - El colapso por intervalo es necesario para el consumidor legado. Su entrada a 09c es condicional y únicamente alimenta un informe comparativo (`09c:859–863`). No reemplaza el mapa, las fechas ni la espina por episodio.
-- El productor alternativo `11_codebook_value_audit.py` acepta su propia tabla de entrada o una CLI y publica el mismo nombre legado que 09b. Está en REVIEW y fuera del plan automático hasta identificar el productor del snapshot. Ejecutarlos en secuencia sobrescribiría el mismo nombre.
+- El productor alternativo `11_codebook_value_audit.py` sigue en REVIEW y fuera del plan automático. Escribe su candidato en `outputs/qc/11_codebook_value_audit/` o en un destino de auditoría explícito distinto del par canónico de 09b. Falta identificar el productor del snapshot operativo.
 - Las reglas 20c (`btris_lab_rule_families.xlsx`) y la referencia Step 20 de 256 pares son dependencias de entrada. El código versionado no las genera. Los parquets BTRIS históricos de medicamentos tienen consumidores, aunque tampoco se encontró un productor en EDA.
 - Los archivos en [old](../old/README.md) producen perfiles, figuras, auditorías exploratorias, ramas alternativas o diagnósticos sin un arco a estas entradas. Las pruebas asociadas viajan con su código. Sigue habiendo reportes incidentales de productores retenidos.
 - `common.py` y `btris_lab_harmonization.py` siguen activos por imports directos. Ningún productor activo importa desde el archivo histórico.
@@ -55,3 +55,11 @@ Las fechas de espécimen, orden, documentación y consentimiento tienen semánti
 ## Cierre de la segunda pasada
 
 La auditoría del árbol actual y las pruebas de Steps 00, 01 y 08 mantienen el cierre anterior. Graph N3 sigue leyendo BTRIS raw y filtrado directamente, además del Parquet largo. 09c consulta el colapso por intervalo para una comparación auxiliar. El plan de 14 pasos conserva un escritor automático para el Parquet legado, 09b. La ausencia de procedencia del snapshot impide retirar `11_codebook_value_audit.py`. El paso 11 ahora interpreta como texto los IDs del CSV de 10 y compara IDs basales presentes. El parche preserva las rutas y las reglas de selección.
+
+
+## Rutas auxiliares consumidas por otras etapas
+
+- 09c → 09d mediante `outputs/qc/09c_clinical_episode_collapse/09c_episode_variable_conflicts.csv`.
+- 10 → 11 mediante `outputs/qc/10_clinical_baseline_qc/10_clinical_baseline_comparison.csv`.
+
+Los demás cambios de rutas y la colisión histórica entre los QC de 20 y 20b están en [el mapa de rutas](output_reorganization.md#mapa-de-rutas).

@@ -9,7 +9,7 @@ import sys
 
 def test_list_steps_is_read_only_and_respects_dependency_order(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
-    shutil.copytree(root / "src", tmp_path / "src")
+    shutil.copytree(root / "src", tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
     result = subprocess.run(
         [sys.executable, "src/00_super_main.py", "--list-steps"],
         cwd=tmp_path,
@@ -39,3 +39,18 @@ def test_list_steps_is_read_only_and_respects_dependency_order(tmp_path: Path) -
     assert all((tmp_path / command[1]).is_file() for command in commands)
     assert sorted(path.name for path in tmp_path.iterdir()) == ["src"]
     assert not (tmp_path / "src" / "__pycache__").exists()
+
+
+def test_orchestrator_marks_failed_and_skipped_steps(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    shutil.copytree(root / "src", tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    (tmp_path / "src/01_ingest.py").write_text("raise SystemExit(7)\n")
+    result = subprocess.run(
+        [sys.executable, "src/00_super_main.py"], cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 7
+    log = (tmp_path / "outputs/logs/00_super_main/execution.log").read_text()
+    assert "Stage 01_ingest failed" in log
+    assert "'04_dedup_rules': {'status': 'NOT RUN'" in log
+    assert "'20b_btris_baseline_labs': {'status': 'NOT RUN'" in log
+    assert "Status: FAILED" in log

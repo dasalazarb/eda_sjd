@@ -27,12 +27,24 @@ from typing import Iterable
 import pandas as pd
 from tqdm import tqdm
 
-from common import ANALYTIC_DIR, INTERMEDIATE_DIR, MISSING_TOKENS, REPORTS_DIR, setup_logger
+from common import (
+    ANALYTIC_DIR,
+    INTERMEDIATE_DIR,
+    MISSING_TOKENS,
+    QC_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
+    record_output,
+    script_output_dir,
+    write_frame,
+    write_output,
+)
 
 INPUT_PATH = ANALYTIC_DIR / "visits_long.parquet"
 ROW_MAP_PATH = INTERMEDIATE_DIR / "clinical_episode_row_map.parquet"
 MANIFEST_PATH = ANALYTIC_DIR / "clinical_episode_manifest.parquet"
-QC_DIR = REPORTS_DIR / "clinical_episode_map"
+QC_DIR = script_output_dir(QC_DIR, __file__)
 MERGE_AUDIT_FILENAME = "08c_merge_decision_audit.csv"
 VALUE_CONFLICTS_FILENAME = "08c_value_conflicts.csv"
 MERGE_INCOMPATIBILITIES_FILENAME = "08c_merge_incompatibilities.csv"
@@ -1158,17 +1170,19 @@ def write_parquet(frame: pd.DataFrame, parquet_path: Path) -> Path:
     return parquet_path
 
 
-def write_parquet_atomic(frame: pd.DataFrame, parquet_path: Path) -> Path:
-    """Publish a Parquet file only after a structural read-back validation."""
+def write_parquet_atomic(
+    frame: pd.DataFrame, parquet_path: Path, category: str = "datasets",
+    *, batch: OutputBatch | None = None,
+) -> Path:
+    """Validate row count and column order after serializing Parquet."""
     import pyarrow.parquet as pq
 
-    parquet_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = parquet_path.with_name(parquet_path.name + ".tmp.parquet")
     serializable = frame.copy(deep=False)
     serializable.attrs = {}
-    try:
-        serializable.to_parquet(temporary_path, index=False)
-        parquet_file = pq.ParquetFile(temporary_path)
+
+    def write(temporary: Path) -> None:
+        serializable.to_parquet(temporary, index=False)
+        parquet_file = pq.ParquetFile(temporary)
         if parquet_file.metadata.num_rows != len(serializable):
             raise RuntimeError(
                 f"Parquet row count differs after serialization: {parquet_path.name}"
@@ -1177,22 +1191,19 @@ def write_parquet_atomic(frame: pd.DataFrame, parquet_path: Path) -> Path:
             raise RuntimeError(
                 f"Parquet schema columns differ after serialization: {parquet_path.name}"
             )
-        temporary_path.replace(parquet_path)
-    except Exception:
-        temporary_path.unlink(missing_ok=True)
-        raise
-    return parquet_path
+
+    return write_output(parquet_path, category, write, batch=batch)
 
 
 def write_provenance_parquet(
-    provenance: pd.DataFrame, provenance_path: Path
+    provenance: pd.DataFrame, provenance_path: Path, *, batch: OutputBatch | None = None,
 ) -> pd.DataFrame:
     """Write audit values as nullable text while retaining other column dtypes."""
     serializable = provenance.copy()
     for column in ("source_value", "selected_value"):
         if column in serializable:
             serializable[column] = serializable[column].astype("string")
-    write_parquet_atomic(serializable, provenance_path)
+    write_parquet_atomic(serializable, provenance_path, "QC", batch=batch)
     return serializable
 
 
@@ -1200,11 +1211,11 @@ def write_metrics_checkpoint(
     metrics: dict[str, object], path: Path, status: str, stage: str
 ) -> None:
     """Atomically publish non-clinical performance and run-state metadata."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {**metrics, "status": status, "current_stage": stage}
-    temporary_path = path.with_name(path.name + ".tmp")
-    temporary_path.write_text(json.dumps(payload, indent=2, default=str) + "\n")
-    temporary_path.replace(path)
+    body = json.dumps(payload, indent=2, default=str) + "\n"
+    write_output(path, "QC", lambda temporary: temporary.write_text(body, encoding="utf-8"))
+    state = {"failed": "failed diagnostic", "complete": "published"}.get(status, "checkpoint")
+    record_output(path, "QC", state)
 
 
 def parquet_artifact_metadata(path: Path, rows: int) -> dict[str, object]:
@@ -1225,7 +1236,12 @@ def parquet_artifact_metadata(path: Path, rows: int) -> dict[str, object]:
 def main() -> None:
     """Build frozen episode assignments and all source-preserving QC products."""
     args = parse_args()
-    logger = setup_logger("08c_build_clinical_episode_map")
+    with execution(__file__) as summary, OutputBatch() as files:
+        _run(args, summary, files)
+
+
+def _run(args: argparse.Namespace, run_summary: ExecutionSummary, files: OutputBatch) -> None:
+    logger = run_summary.logger
     total_started = perf_counter()
     metrics_path = args.qc_dir / PERFORMANCE_FILENAME
     metrics: dict[str, object] = {
@@ -1287,24 +1303,24 @@ def main() -> None:
         checkpoint("manifest_complete")
 
         started = perf_counter()
-        logger.info("[08c] CORE PARQUET START | QC remains pending")
-        write_parquet_atomic(assigned, args.row_map_path)
-        write_parquet_atomic(manifest, args.manifest_path)
+        logger.info("[08c] CORE PARQUET PREPARATION START | QC remains pending")
+        prepared_map = write_parquet_atomic(assigned, args.row_map_path, batch=files)
+        prepared_manifest = write_parquet_atomic(manifest, args.manifest_path, batch=files)
         metrics["core_parquet_write_seconds"] = perf_counter() - started
         metrics["core_artifacts"] = {
-            "row_map": parquet_artifact_metadata(args.row_map_path, len(assigned)),
-            "manifest": parquet_artifact_metadata(args.manifest_path, len(manifest)),
+            "row_map": parquet_artifact_metadata(prepared_map, len(assigned)),
+            "manifest": parquet_artifact_metadata(prepared_manifest, len(manifest)),
         }
         metrics["row_map_csv_write_seconds"] = 0.0
         logger.info(
-            "[08c] CORE PARQUET DONE | rowmap=%d | manifest=%d | rowmap_sha256=%s | manifest_sha256=%s | seconds=%.2f | QC=pending",
+            "[08c] CORE PARQUET PREPARED | rowmap=%d | manifest=%d | rowmap_sha256=%s | manifest_sha256=%s | seconds=%.2f | QC=pending",
             len(assigned),
             len(manifest),
             metrics["core_artifacts"]["row_map"]["sha256"],
             metrics["core_artifacts"]["manifest"]["sha256"],
             metrics["core_parquet_write_seconds"],
         )
-        checkpoint("core_parquet_complete_qc_pending")
+        checkpoint("core_parquet_prepared_qc_pending")
 
         started = perf_counter()
         logger.info("[08c] CONFLICT DETECTION START")
@@ -1342,11 +1358,10 @@ def main() -> None:
         summary = build_merge_summary(assigned, manifest, audit)
         if args.write_core_csv:
             started = perf_counter()
-            assigned.to_csv(args.row_map_path.with_suffix(".csv"), index=False)
-            manifest.to_csv(args.manifest_path.with_suffix(".csv"), index=False)
+            write_frame(assigned, args.row_map_path.with_suffix(".csv"), "datasets", batch=files)
+            write_frame(manifest, args.manifest_path.with_suffix(".csv"), "datasets", batch=files)
             metrics["row_map_csv_write_seconds"] = perf_counter() - started
 
-        args.qc_dir.mkdir(parents=True, exist_ok=True)
         outputs = {
             MERGE_AUDIT_FILENAME: audit,
             VALUE_CONFLICTS_FILENAME: conflicts,
@@ -1362,7 +1377,7 @@ def main() -> None:
         started = perf_counter()
         logger.info("[08c] QC CSV START")
         for filename, frame in outputs.items():
-            frame.to_csv(args.qc_dir / filename, index=False)
+            write_frame(frame, args.qc_dir / filename, batch=files)
         metrics["qc_write_seconds"] = perf_counter() - started
         logger.info("[08c] QC CSV DONE | files=%d | seconds=%.2f", len(outputs), metrics["qc_write_seconds"])
         checkpoint("qc_csv_complete")
@@ -1370,18 +1385,26 @@ def main() -> None:
         provenance_path = args.qc_dir / PROVENANCE_FILENAME
         started = perf_counter()
         logger.info("[08c] PROVENANCE PARQUET START | value_dtype=string")
-        provenance = write_provenance_parquet(provenance, provenance_path)
+        provenance = write_provenance_parquet(provenance, provenance_path, batch=files)
         metrics["provenance_parquet_write_seconds"] = perf_counter() - started
         logger.info("[08c] PROVENANCE PARQUET DONE | rows=%d | value_dtype=string | seconds=%.2f", len(provenance), metrics["provenance_parquet_write_seconds"])
         if args.export_full_provenance_csv:
             started = perf_counter()
-            provenance.to_csv(provenance_path.with_suffix(".csv"), index=False)
+            write_frame(provenance, provenance_path.with_suffix(".csv"), batch=files)
             metrics["provenance_csv_write_seconds"] = perf_counter() - started
 
         produced_paths = [args.row_map_path, args.manifest_path, provenance_path]
         produced_paths.extend(args.qc_dir / filename for filename in outputs)
         if args.write_core_csv:
             produced_paths.extend((args.row_map_path.with_suffix(".csv"), args.manifest_path.with_suffix(".csv")))
+        if args.export_full_provenance_csv:
+            produced_paths.append(provenance_path.with_suffix(".csv"))
+        files.publish()
+        run_summary.counts.update(
+            patients=source["patient_id"].nunique(), visits=len(assigned),
+            episodes=len(manifest), variables=len(clinical_columns),
+        )
+        run_summary.results.update(conflict_keys=len(conflicts), provenance_rows=len(provenance))
         metrics["output_sizes_mb"] = {
             path.name: round(path.stat().st_size / 1_048_576, 3)
             for path in produced_paths if path.exists()
@@ -1395,10 +1418,11 @@ def main() -> None:
         logger.info("[08c] COMPLETE | raw_rows=%d | episodes=%d | conflicts=%d | seconds=%.2f", len(assigned), len(manifest), len(conflicts), metrics["total_wall_time_seconds"])
     except Exception as error:
         metrics["error_type"] = type(error).__name__
-        metrics["error"] = str(error)
         metrics["total_wall_time_seconds"] = perf_counter() - total_started
-        checkpoint("failed", status="failed")
-        logger.exception("[08c] FAILED | error_type=%s", type(error).__name__)
+        try:
+            checkpoint("failed", status="failed")
+        except OSError:
+            logger.error("[08c] Could not write FAILED checkpoint")
         raise
 
 

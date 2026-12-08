@@ -218,3 +218,51 @@ def test_rerun_preserves_the_raw_observation_value() -> None:
     second = MODULE.harmonize_labs(first, rules)
     assert second.loc[0, "Observation Value Original"] == "reactive"
     assert second.loc[0, "Observation Value"] == "POSITIVE"
+
+
+def test_run_preserves_both_protocols_if_second_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labs, rules = row("CATEGORICAL_BINARY", result_raw="reactive")
+    paths = [tmp_path / protocol / "Lab Results.csv" for protocol in MODULE.PROTOCOLS]
+    for path in paths:
+        path.parent.mkdir()
+        labs.to_csv(path, index=False)
+    originals = {path: path.read_bytes() for path in paths}
+    monkeypatch.setattr(MODULE, "load_rule_map", lambda path: rules)
+    to_csv = pd.DataFrame.to_csv
+
+    def fail_second(frame, path, *args, **kwargs):
+        if path.parent == paths[1].parent:
+            raise OSError("simulated write failure in second protocol")
+        return to_csv(frame, path, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", fail_second)
+    with pytest.raises(OSError, match="simulated write failure in second protocol"):
+        MODULE.run(tmp_path, tmp_path / "rules.xlsx", tmp_path / "qc")
+
+    assert {path: path.read_bytes() for path in paths} == originals
+    assert sorted(tmp_path.rglob("*.csv")) == paths
+    assert not list(tmp_path.rglob(".*.tmp*"))
+
+
+def test_run_rejects_raw_inputs_through_a_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    labs, rules = row("CATEGORICAL_BINARY")
+    raw = tmp_path / "data_raw"
+    raw.mkdir()
+    source = raw / "Lab Results.csv"
+    labs.to_csv(source, index=False)
+    original = source.read_bytes()
+    intermediate = tmp_path / "data_intermediate"
+    for protocol in MODULE.PROTOCOLS:
+        directory = intermediate / protocol
+        directory.mkdir(parents=True)
+        (directory / source.name).symlink_to(source)
+    monkeypatch.setattr(MODULE, "RAW_DIR", raw)
+    monkeypatch.setattr(MODULE, "load_rule_map", lambda path: rules)
+    with pytest.raises(ValueError, match="requires a filtered lab file from step 19"):
+        MODULE.run(intermediate, tmp_path / "rules.xlsx", tmp_path / "qc")
+    assert source.read_bytes() == original
+    assert all(path.is_symlink() for path in intermediate.glob("*/Lab*.csv"))

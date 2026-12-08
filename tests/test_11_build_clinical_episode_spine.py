@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import logging
 from pathlib import Path
 import sys
 
@@ -133,7 +132,7 @@ def test_cli_preserves_numeric_looking_patient_ids(tmp_path: Path, monkeypatch) 
     output_path = tmp_path / "sjd.parquet"
     source.to_parquet(input_path, index=False)
     comparison.to_csv(baseline_path, index=False)
-    monkeypatch.setattr(module, "setup_logger", logging.getLogger)
+    monkeypatch.setitem(module.execution.__globals__, "LOGS_DIR", tmp_path / "logs")
     monkeypatch.setattr(sys, "argv", [
         str(MODULE_PATH),
         "--input-path", str(input_path),

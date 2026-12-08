@@ -13,12 +13,16 @@ import pandas as pd
 from common import (
     ANALYTIC_DIR,
     INTERMEDIATE_DIR,
+    QC_DIR,
     RAW_DIR,
-    REPORTS_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
     print_kv,
     print_script_overview,
     print_step,
-    setup_logger,
+    script_output_dir,
+    write_frame,
 )
 
 MRN_COLUMN = "ids__patient_record_number"
@@ -80,19 +84,19 @@ def _parse_args() -> FilterConfig:
     parser.add_argument(
         "--report-path",
         type=Path,
-        default=REPORTS_DIR / "btris_patient_filter_report.csv",
+        default=script_output_dir(QC_DIR, __file__) / "btris_patient_filter_report.csv",
         help="Ruta del reporte por archivo.",
     )
     parser.add_argument(
         "--coverage-qc-path",
         type=Path,
-        default=REPORTS_DIR / "btris_patient_coverage_qc.csv",
+        default=script_output_dir(QC_DIR, __file__) / "btris_patient_coverage_qc.csv",
         help="Ruta del QC resumen de cobertura de pacientes.",
     )
     parser.add_argument(
         "--coverage-detail-path",
         type=Path,
-        default=REPORTS_DIR / "btris_patient_coverage_detail.csv",
+        default=script_output_dir(QC_DIR, __file__) / "btris_patient_coverage_detail.csv",
         help="Ruta del QC de cobertura a nivel de paciente.",
     )
     args = parser.parse_args()
@@ -335,7 +339,13 @@ def _build_coverage_summary(detail_df: pd.DataFrame) -> pd.DataFrame:
 
 def main() -> None:
     cfg = _parse_args()
-    logger = setup_logger("19_filter_btris_patients")
+    with execution(__file__) as summary, OutputBatch() as files:
+        _run(cfg, summary, files)
+        files.publish()
+
+
+def _run(cfg: FilterConfig, run_summary: ExecutionSummary, files: OutputBatch) -> None:
+    logger = run_summary.logger
     print_script_overview(
         "19_filter_btris_patients.py",
         "Filtra BTRIS a pacientes del spine SjD y genera QC de cobertura.",
@@ -374,8 +384,7 @@ def main() -> None:
             file_path, cohort.patient_ids, allowed_orders
         )
         output_path = _output_path_for(file_path, cfg.input_dirs, cfg.output_root)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        filtered_df.to_csv(output_path, index=False)
+        write_frame(filtered_df, output_path, "datasets", batch=files)
 
         for patient_id, count in file_row_counts.items():
             all_found_patient_ids.add(patient_id)
@@ -415,11 +424,9 @@ def main() -> None:
             "QC inconsistente: la cobertura no coincide con la unión de MRN BTRIS."
         )
 
-    for path in (cfg.report_path, cfg.coverage_qc_path, cfg.coverage_detail_path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-    report_df.to_csv(cfg.report_path, index=False)
-    coverage_df.to_csv(cfg.coverage_qc_path, index=False)
-    detail_df.to_csv(cfg.coverage_detail_path, index=False)
+    write_frame(report_df, cfg.report_path, batch=files)
+    write_frame(coverage_df, cfg.coverage_qc_path, batch=files)
+    write_frame(detail_df, cfg.coverage_detail_path, batch=files)
 
     coverage = coverage_df.iloc[0]
     summary = {
@@ -430,6 +437,7 @@ def main() -> None:
         "Filtered BTRIS rows": int(report_df["rows_output"].sum()),
         "BTRIS files processed": len(report_df),
     }
+    run_summary.counts.update(patients=len(cohort.patient_ids), records=summary["Filtered BTRIS rows"])
     print_kv("BTRIS patient filtering summary", summary)
     logger.info("Done. %s", summary)
 

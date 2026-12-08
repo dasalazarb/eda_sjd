@@ -5,22 +5,24 @@ from pathlib import Path
 import pandas as pd
 
 from common import (
-    EDA_UNIFIED_REPORT_PATH,
-    RAW_DIR,
     INTERMEDIATE_DIR,
+    RAW_DIR,
+    TABLES_DIR,
     build_group_prefixed_columns,
     build_targeted_eda_sheets,
     drop_sensitive_name_columns,
+    execution,
+    ExecutionSummary,
+    merge_sheet_dicts,
     parse_datetime_columns,
     print_kv,
     print_script_overview,
     print_step,
     replace_empty_with_nan,
-    merge_sheet_dicts,
     save_parquet_and_csv,
-    setup_logger,
+    script_output_dir,
     standardize_columns,
-    upsert_eda_sheets_xlsx,
+    write_eda_sheets_xlsx,
 )
 
 
@@ -132,7 +134,12 @@ def resolve_raw_path(candidates: list[str]) -> Path:
 
 
 def main() -> None:
-    logger = setup_logger("01_ingest")
+    with execution(__file__) as summary:
+        _run(summary)
+
+
+def _run(summary: ExecutionSummary) -> None:
+    logger = summary.logger
 
     print_script_overview(
         "01_ingest.py",
@@ -151,6 +158,7 @@ def main() -> None:
     save_parquet_and_csv(df11, INTERMEDIATE_DIR / "11d_raw_enriched", logger)
     save_parquet_and_csv(df15, INTERMEDIATE_DIR / "15d_raw_enriched", logger)
 
+    summary.counts.update(visits=len(df11) + len(df15))
     print_step(3, "Print ingest metrics for traceability")
     print_kv(
         "Ingest summary",
@@ -161,7 +169,7 @@ def main() -> None:
             "15D_cols": len(df15.columns),
         },
     )
-    print_step(4, "Build baseline/input and clean/output EDA and append sheets to unified workbook")
+    print_step(4, "Build baseline/input and clean/output EDA")
     sheets = {}
     sheets = merge_sheet_dicts(
         sheets,
@@ -173,8 +181,8 @@ def main() -> None:
         build_targeted_eda_sheets(input15_baseline, "01_15D_input", "01_15D_input", consolidated=True),
     )
     sheets = merge_sheet_dicts(sheets, build_targeted_eda_sheets(df15, "01_15D_output", "01_15D_output", consolidated=True))
-    workbook = upsert_eda_sheets_xlsx(EDA_UNIFIED_REPORT_PATH, sheets)
-    logger.info("Updated unified EDA workbook: %s", workbook)
+    workbook = write_eda_sheets_xlsx(script_output_dir(TABLES_DIR, __file__) / "eda_summary.xlsx", sheets)
+    logger.info("Saved EDA workbook: %s", workbook)
 
 
 if __name__ == "__main__":

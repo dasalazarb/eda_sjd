@@ -10,7 +10,7 @@ data_analytic/clinical_episode_spine_all.parquet and .csv
     Complete clinical-episode spine for every patient.
 data_analytic/clinical_episode_spine_sjd.parquet and .csv
     Clinical-episode spine restricted to patients in the SjD cohort.
-reports/clinical_episode_spine/11_clinical_episode_spine_qc.parquet and .csv
+outputs/qc/11_build_clinical_episode_spine/11_clinical_episode_spine_qc.parquet and .csv
     One-row quality-control summary confirming episode preservation and counts.
 """
 
@@ -21,23 +21,29 @@ from pathlib import Path
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, REPORTS_DIR, setup_logger
+from common import (
+    ANALYTIC_DIR,
+    BASELINE_COMPARISON_PATH,
+    QC_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
+    script_output_dir,
+    write_frame,
+)
 
 INPUT_PATH = (
     ANALYTIC_DIR
     / "visits_long_collapsed_by_clinical_episode_codebook_corrected.parquet"
 )
-BASELINE_PATH = (
-    REPORTS_DIR / "clinical_baseline" / "10_clinical_baseline_comparison.csv"
-)
+BASELINE_PATH = BASELINE_COMPARISON_PATH
 OUTPUT_ALL_PATH = ANALYTIC_DIR / "clinical_episode_spine_all.parquet"
 OUTPUT_ALL_CSV_PATH = ANALYTIC_DIR / "clinical_episode_spine_all.csv"
 OUTPUT_SJD_PATH = ANALYTIC_DIR / "clinical_episode_spine_sjd.parquet"
 OUTPUT_SJD_CSV_PATH = ANALYTIC_DIR / "clinical_episode_spine_sjd.csv"
-QC_PATH = REPORTS_DIR / "clinical_episode_spine" / "11_clinical_episode_spine_qc.csv"
-QC_PARQUET_PATH = (
-    REPORTS_DIR / "clinical_episode_spine" / "11_clinical_episode_spine_qc.parquet"
-)
+SPINE_QC_DIR = script_output_dir(QC_DIR, __file__)
+QC_PATH = SPINE_QC_DIR / "11_clinical_episode_spine_qc.csv"
+QC_PARQUET_PATH = SPINE_QC_DIR / "11_clinical_episode_spine_qc.parquet"
 KEYS = ["patient_id", "clinical_episode_id"]
 EPISODE_STRUCTURE_COLUMNS = {
     *KEYS,
@@ -232,32 +238,33 @@ def write_outputs(
     qc_path, qc_parquet_path : Path
         CSV and Parquet destinations for the quality-control summary.
     """
-    paths = (
-        output_all_path,
-        output_all_csv_path,
-        output_sjd_path,
-        output_sjd_csv_path,
-        qc_path,
-        qc_parquet_path,
-    )
-    for path in paths:
-        path.parent.mkdir(parents=True, exist_ok=True)
+    with OutputBatch() as files:
+        write_frame(spine_all, output_all_path, "datasets", format="parquet", batch=files)
+        write_frame(spine_all, output_all_csv_path, "datasets", batch=files)
+        write_frame(spine_sjd, output_sjd_path, "datasets", format="parquet", batch=files)
+        write_frame(spine_sjd, output_sjd_csv_path, "datasets", batch=files)
+        write_frame(qc, qc_path, batch=files)
+        write_frame(qc, qc_parquet_path, format="parquet", batch=files)
+        files.publish()
 
-    spine_all.to_parquet(output_all_path, index=False)
-    spine_all.to_csv(output_all_csv_path, index=False)
-    spine_sjd.to_parquet(output_sjd_path, index=False)
-    spine_sjd.to_csv(output_sjd_csv_path, index=False)
-    qc.to_csv(qc_path, index=False)
-    qc.to_parquet(qc_parquet_path, index=False)
 
 
 def main() -> None:
     """Read steps 09d and 10, validate them, and write definitive spines."""
     args = parse_args()
-    logger = setup_logger("11_build_clinical_episode_spine")
+    with execution(__file__) as summary:
+        _run(args, summary)
+
+
+def _run(args: argparse.Namespace, summary: ExecutionSummary) -> None:
+    logger = summary.logger
     logger.info("Reading finalized 09d episodes from %s", args.input_path)
     episodes = pd.read_parquet(args.input_path)
     logger.info("Reading step-10 patient baseline data from %s", args.baseline_path)
+    if not args.baseline_path.is_file():
+        raise FileNotFoundError(
+            f"Missing baseline comparison: {args.baseline_path}. Run 10_clinical_baseline_qc.py."
+        )
     baseline = pd.read_csv(
         args.baseline_path,
         dtype={"patient_id": str, "clinical_baseline_episode_id": str},
@@ -278,6 +285,8 @@ def main() -> None:
     )
 
     row = qc.iloc[0]
+    summary.counts.update(patients=int(row["patients_all"]), episodes=int(row["episodes_all"]))
+    summary.results.update(row.to_dict())
     logger.info("patients_all=%d", row["patients_all"])
     logger.info("episodes_all=%d", row["episodes_all"])
     logger.info("patients_sjd=%d", row["patients_sjd"])

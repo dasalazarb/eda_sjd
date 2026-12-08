@@ -10,12 +10,21 @@ import pandas as pd
 
 from common import (
     ANALYTIC_DIR,
-    REPORTS_DIR,
+    QC_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
     print_kv,
     print_script_overview,
     print_step,
-    setup_logger,
+    script_output_dir,
+    write_frame,
+    write_output,
 )
+
+AUDIT_DIR = script_output_dir(QC_DIR, __file__)
+CANONICAL_INTERVAL = ANALYTIC_DIR / "visits_long_collapsed_by_interval_codebook_corrected"
+HISTORICAL_INPUT = ANALYTIC_DIR / "visits_long_collapsed_by_interval.parquet"
 
 BLANK_TOKENS = {"", "nan", "none", "null", "na", "n/a"}
 DROP_VALUE_TOKENS = {"pt_declined_test", "nd", "not_done"}
@@ -52,7 +61,7 @@ def _parse_args() -> AuditConfig:
     parser.add_argument(
         "--collapsed-path",
         type=Path,
-        default=ANALYTIC_DIR / "visits_long_collapsed_by_interval.parquet",
+        default=HISTORICAL_INPUT,
         help=(
             "Path to collapsed visits table (.xlsx/.csv/.parquet). "
             "Default: data_analytic/visits_long_collapsed_by_interval.parquet"
@@ -61,16 +70,16 @@ def _parse_args() -> AuditConfig:
     parser.add_argument(
         "--output-path",
         type=Path,
-        default=REPORTS_DIR / "codebook_value_audit.xlsx",
-        help="Output Excel report path (default: reports/codebook_value_audit.xlsx).",
+        default=AUDIT_DIR / "codebook_value_audit.xlsx",
+        help="Output Excel report path (default: outputs/qc/11_codebook_value_audit/codebook_value_audit.xlsx).",
     )
     parser.add_argument(
         "--corrected-output-path",
         type=Path,
-        default=ANALYTIC_DIR / "visits_long_collapsed_by_interval_codebook_corrected.parquet",
+        default=AUDIT_DIR / CANONICAL_INTERVAL.with_suffix(".parquet").name,
         help=(
             "Path to corrected collapsed table (.xlsx/.csv/.parquet). "
-            "Default: data_analytic/visits_long_collapsed_by_interval_codebook_corrected.parquet"
+            "Default: audit candidate under outputs/qc/11_codebook_value_audit/"
         ),
     )
     args = parser.parse_args()
@@ -134,7 +143,7 @@ def _load_table(path: Path, sheet_name: str | None = None) -> pd.DataFrame:
     raise ValueError(f"Unsupported format: {path}")
 
 
-def _save_table(df: pd.DataFrame, path: Path) -> None:
+def _save_table(df: pd.DataFrame, path: Path, batch: OutputBatch) -> None:
     def _coerce_mixed_object_columns_for_parquet(frame: pd.DataFrame) -> pd.DataFrame:
         """Convert mixed-type object columns to string so pyarrow can serialize them."""
         coerced = frame.copy()
@@ -149,23 +158,32 @@ def _save_table(df: pd.DataFrame, path: Path) -> None:
             coerced[col] = coerced[col].astype("string")
         return coerced
 
-    path.parent.mkdir(parents=True, exist_ok=True)
     suffix = path.suffix.lower()
     if suffix in {".xlsx", ".xlsm", ".xls"}:
-        df.to_excel(path, index=False)
+        write_frame(df, path, format="xlsx", batch=batch)
         return
     if suffix == ".csv":
-        df.to_csv(path, index=False)
+        write_frame(df, path, batch=batch)
         return
     if suffix == ".parquet":
         parquet_df = _coerce_mixed_object_columns_for_parquet(df)
-        parquet_df.to_parquet(path, index=False)
+        write_frame(parquet_df, path, format="parquet", batch=batch)
         return
     raise ValueError(f"Unsupported format for output: {path}")
 
 
 def _csv_path_for(path: Path) -> Path:
     return path.with_suffix(".csv")
+
+
+def _validate_destinations(*paths: Path) -> None:
+    """Reserve both public interval files for step 09b."""
+    for suffix in (".parquet", ".csv"):
+        public = CANONICAL_INTERVAL.with_suffix(suffix)
+        for path in paths:
+            same_file = path.exists() and public.exists() and path.samefile(public)
+            if path.resolve() == public.resolve() or same_file:
+                raise ValueError(f"Audit destination is reserved for 09b_merge_essdai_versions.py: {path}")
 
 
 def _prepare_codebook(codebook: pd.DataFrame) -> pd.DataFrame:
@@ -531,7 +549,19 @@ def _audit_and_correct(
 
 def main() -> None:
     config = _parse_args()
-    logger = setup_logger("11_codebook_value_audit")
+    with execution(__file__) as summary:
+        _run(config, summary)
+
+
+def _run(config: AuditConfig, summary: ExecutionSummary) -> None:
+    logger = summary.logger
+    corrected_csv_path = _csv_path_for(config.corrected_output_path)
+    _validate_destinations(config.output_path, config.corrected_output_path, corrected_csv_path)
+    if not config.collapsed_path.is_file():
+        raise FileNotFoundError(
+            f"Missing historical Codebook input: {config.collapsed_path}. "
+            "Supply the verified historical table with --collapsed-path."
+        )
 
     print_script_overview(
         "11_codebook_value_audit.py",
@@ -546,7 +576,7 @@ def main() -> None:
     codebook_prepared = _prepare_codebook(codebook)
 
     print_step(3, "Audit values and apply fuzzy corrections when possible")
-    findings, summary, pipe_conflicts, collapsed_corrected, answer_range_issues = _audit_and_correct(codebook_prepared, collapsed)
+    findings, audit_summary, pipe_conflicts, collapsed_corrected, answer_range_issues = _audit_and_correct(codebook_prepared, collapsed)
 
     print_step(4, "Build unmatched-key diagnostics")
     collapsed_keys = pd.DataFrame({"source_column": collapsed.columns.astype(str)})
@@ -562,19 +592,23 @@ def main() -> None:
     unmatched_in_codebook = unmatched_in_codebook[unmatched_in_codebook["_merge"] == "left_only"].drop(columns=["_merge"])
 
     print_step(5, "Save audit workbook and corrected collapsed file")
-    config.output_path.parent.mkdir(parents=True, exist_ok=True)
-    with pd.ExcelWriter(config.output_path, engine="openpyxl") as writer:
-        findings.to_excel(writer, sheet_name="audit_findings", index=False)
-        summary.to_excel(writer, sheet_name="summary", index=False)
-        pipe_conflicts.to_excel(writer, sheet_name="pipe_conflicts", index=False)
-        answer_range_issues.to_excel(writer, sheet_name="answer_range_issues", index=False)
-        unmatched_in_collapsed.to_excel(writer, sheet_name="unmatched_collapsed", index=False)
-        unmatched_in_codebook.to_excel(writer, sheet_name="unmatched_codebook", index=False)
+    def write_audit(path: Path) -> None:
+        with pd.ExcelWriter(path, engine="openpyxl") as writer:
+            findings.to_excel(writer, sheet_name="audit_findings", index=False)
+            audit_summary.to_excel(writer, sheet_name="summary", index=False)
+            pipe_conflicts.to_excel(writer, sheet_name="pipe_conflicts", index=False)
+            answer_range_issues.to_excel(writer, sheet_name="answer_range_issues", index=False)
+            unmatched_in_collapsed.to_excel(writer, sheet_name="unmatched_collapsed", index=False)
+            unmatched_in_codebook.to_excel(writer, sheet_name="unmatched_codebook", index=False)
 
-    _save_table(collapsed_corrected, config.corrected_output_path)
-    corrected_csv_path = _csv_path_for(config.corrected_output_path)
-    collapsed_corrected.to_csv(corrected_csv_path, index=False)
+    with OutputBatch() as files:
+        write_output(config.output_path, "QC", write_audit, batch=files)
+        _save_table(collapsed_corrected, config.corrected_output_path, files)
+        if corrected_csv_path != config.corrected_output_path:
+            write_frame(collapsed_corrected, corrected_csv_path, batch=files)
+        files.publish()
 
+    summary.counts.update(variables=len(collapsed.columns), records=len(findings))
     metrics = {
         "rows_codebook": len(codebook),
         "rows_codebook_prepared": len(codebook_prepared),

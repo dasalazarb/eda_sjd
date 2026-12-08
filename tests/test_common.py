@@ -1,80 +1,84 @@
 """Tests for shared pipeline utilities."""
 
-from __future__ import annotations
-
-import warnings
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from src.common import upsert_eda_sheets_xlsx
+from src.common import merge_sheet_dicts, write_eda_sheets_xlsx
 
 
-def test_upsert_eda_sheets_appends_consolidated_rows(tmp_path: Path) -> None:
-    """Rows are appended to a consolidated sheet in a valid workbook."""
-    workbook = tmp_path / "eda_unificado.xlsx"
-    pd.DataFrame({"value": [1]}).to_excel(
-        workbook, sheet_name="data_summary", index=False
-    )
+def test_workbook_combines_current_datasets_and_replaces_previous_run(tmp_path: Path) -> None:
+    workbook = tmp_path / "eda_summary.xlsx"
+    first = {"data_summary": pd.DataFrame({"value": [1]}), "old": pd.DataFrame()}
+    write_eda_sheets_xlsx(workbook, first)
 
-    upsert_eda_sheets_xlsx(
-        workbook,
+    sheets = merge_sheet_dicts(
         {"data_summary": pd.DataFrame({"value": [2]})},
+        {"data_summary": pd.DataFrame({"value": [3]})},
     )
-
-    assert pd.read_excel(workbook, sheet_name="data_summary").to_dict("list") == {
-        "value": [1, 2]
-    }
-
-
-def test_upsert_eda_sheets_preserves_and_replaces_corrupt_workbook(
-    tmp_path: Path,
-) -> None:
-    """A corrupt workbook is backed up and replaced with readable output."""
-    workbook = tmp_path / "eda_unificado.xlsx"
-    corrupt_content = b"not an Excel zip archive"
-    workbook.write_bytes(corrupt_content)
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        result = upsert_eda_sheets_xlsx(
-            workbook,
-            {"data_summary": pd.DataFrame({"value": [1]})},
-        )
-
-    assert result == workbook
-    assert pd.read_excel(workbook, sheet_name="data_summary").to_dict("list") == {
-        "value": [1]
-    }
-    assert (tmp_path / "eda_unificado.xlsx.corrupt").read_bytes() == corrupt_content
-    assert any("Preserved the corrupt workbook" in str(item.message) for item in caught)
+    write_eda_sheets_xlsx(workbook, sheets)
+    assert list(pd.read_excel(workbook, sheet_name=None)) == ["data_summary"]
+    assert pd.read_excel(workbook, sheet_name="data_summary")["value"].tolist() == [2, 3]
 
 
-def test_upsert_eda_sheets_keeps_original_if_write_fails(
+def test_empty_workbook_does_not_create_output_directory(tmp_path: Path) -> None:
+    workbook = tmp_path / "tables" / "eda_summary.xlsx"
+    assert write_eda_sheets_xlsx(workbook, {}) == workbook
+    assert not workbook.parent.exists()
+
+
+def test_workbook_keeps_original_if_write_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed update cannot replace the last valid workbook."""
-    workbook = tmp_path / "eda_unificado.xlsx"
-    pd.DataFrame({"value": [1]}).to_excel(
-        workbook, sheet_name="data_summary", index=False
-    )
+    workbook = tmp_path / "eda_summary.xlsx"
+    sheets = {"data_summary": pd.DataFrame({"value": [1]})}
+    write_eda_sheets_xlsx(workbook, sheets)
     original_content = workbook.read_bytes()
 
-    def fail_to_excel(*args, **kwargs) -> None:
+    original_write = pd.DataFrame.to_excel
+
+    def fail_after_writing(frame, *args, **kwargs) -> None:
+        original_write(frame, *args, **kwargs)
         raise RuntimeError("simulated write failure")
 
-    monkeypatch.setattr(pd.DataFrame, "to_excel", fail_to_excel)
-
-    try:
-        upsert_eda_sheets_xlsx(
-            workbook,
-            {"data_summary": pd.DataFrame({"value": [2]})},
-        )
-    except RuntimeError as exc:
-        assert str(exc) == "simulated write failure"
-    else:
-        raise AssertionError("Expected the simulated write failure")
-
+    monkeypatch.setattr(pd.DataFrame, "to_excel", fail_after_writing)
+    with pytest.raises(RuntimeError, match="simulated write failure"):
+        write_eda_sheets_xlsx(workbook, sheets)
     assert workbook.read_bytes() == original_content
-    assert not list(tmp_path.glob("*.tmp.xlsx"))
+    assert list(tmp_path.iterdir()) == [workbook]
+
+
+def test_batch_rolls_back_replaced_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import common
+
+    first = tmp_path / "first.csv"
+    second = tmp_path / "second.parquet"
+    first.write_bytes(b"old first")
+    second.write_bytes(b"old second")
+    replace = common.os.replace
+
+    def fail_on_second(source: Path, destination: Path) -> None:
+        if destination == second:
+            raise OSError("simulated replace failure")
+        replace(source, destination)
+
+    monkeypatch.setattr(common.os, "replace", fail_on_second)
+    with common.OutputBatch() as files:
+        files.stage(first, "datasets", lambda path: path.write_bytes(b"new first"))
+        files.stage(second, "datasets", lambda path: path.write_bytes(b"new second"))
+        with pytest.raises(OSError, match="simulated replace failure"):
+            files.publish()
+
+    assert first.read_bytes() == b"old first"
+    assert second.read_bytes() == b"old second"
+    assert set(tmp_path.iterdir()) == {first, second}
+
+
+def test_workbook_preserves_evidence_when_replacing_a_corrupt_file(tmp_path: Path) -> None:
+    workbook = tmp_path / "eda_summary.xlsx"
+    workbook.write_bytes(b"corrupt workbook")
+    with pytest.warns(RuntimeWarning, match="Preserved the corrupt workbook"):
+        write_eda_sheets_xlsx(workbook, {"data_summary": pd.DataFrame({"value": [1]})})
+    assert (tmp_path / "eda_summary.xlsx.corrupt").read_bytes() == b"corrupt workbook"
+    assert pd.read_excel(workbook)["value"].tolist() == [1]

@@ -6,18 +6,21 @@ import seaborn as sns
 
 from common import (
     ANALYTIC_DIR,
-    EDA_UNIFIED_REPORT_PATH,
+    FIGURES_DIR,
     INTERMEDIATE_DIR,
-    REPORTS_DIR,
+    TABLES_DIR,
     build_targeted_eda_sheets,
+    execution,
+    ExecutionSummary,
     merge_sheet_dicts,
     print_kv,
     print_script_overview,
     print_step,
     resolve_canonical_column,
     save_parquet_and_csv,
-    setup_logger,
-    upsert_eda_sheets_xlsx,
+    script_output_dir,
+    write_eda_sheets_xlsx,
+    write_output,
 )
 
 
@@ -108,13 +111,17 @@ def build_n_visits_boxplot(patient_master: pd.DataFrame) -> str | None:
         color="#1C2833"
     )
 
-    plot_dir = REPORTS_DIR / "05_backbone"
-    plot_dir.mkdir(parents=True, exist_ok=True)
+    plot_dir = script_output_dir(FIGURES_DIR, __file__)
     plot_path = plot_dir / "patient_master_n_visits_boxplot.png"
 
     fig.subplots_adjust(bottom=0.36)   # más espacio abajo
-    fig.savefig(plot_path, dpi=220, bbox_inches="tight")
-    plt.close(fig)
+    try:
+        write_output(
+            plot_path, "figures",
+            lambda temporary: fig.savefig(temporary, dpi=220, bbox_inches="tight"),
+        )
+    finally:
+        plt.close(fig)
 
     return str(plot_path)
 
@@ -155,7 +162,12 @@ def build_patient_master(visits: pd.DataFrame) -> pd.DataFrame:
 
 
 def main() -> None:
-    logger = setup_logger("05_build_backbone")
+    with execution(__file__) as summary:
+        _run(summary)
+
+
+def _run(summary: ExecutionSummary) -> None:
+    logger = summary.logger
 
     print_script_overview(
         "05_build_backbone.py",
@@ -179,6 +191,7 @@ def main() -> None:
     else:
         logger.warning("Could not build n_visits boxplot (no numeric values found).")
 
+    summary.counts.update(patients=len(master), visits=len(visits))
     print_kv(
         "Backbone summary",
         {
@@ -186,7 +199,7 @@ def main() -> None:
             "n_visits": len(visits),
         },
     )
-    print_step(5, "Append targeted EDA for patient_master and visits to unified workbook")
+    print_step(5, "Build targeted EDA for patient_master and visits")
     sheets = {}
     sheets = merge_sheet_dicts(
         sheets,
@@ -196,8 +209,8 @@ def main() -> None:
         sheets,
         build_targeted_eda_sheets(visits, "05_visits_long_output", "05_visits_long_output", consolidated=True),
     )
-    workbook = upsert_eda_sheets_xlsx(EDA_UNIFIED_REPORT_PATH, sheets)
-    logger.info("Updated unified EDA workbook: %s", workbook)
+    workbook = write_eda_sheets_xlsx(script_output_dir(TABLES_DIR, __file__) / "eda_summary.xlsx", sheets)
+    logger.info("Saved EDA workbook: %s", workbook)
 
 
 if __name__ == "__main__":

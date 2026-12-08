@@ -14,7 +14,17 @@ from typing import Iterable
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, INTERMEDIATE_DIR, REPORTS_DIR, setup_logger
+from common import (
+    ANALYTIC_DIR,
+    EPISODE_CONFLICT_PATH,
+    INTERMEDIATE_DIR,
+    QC_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
+    script_output_dir,
+    write_frame,
+)
 
 INPUT_PATH = (
     ANALYTIC_DIR
@@ -24,12 +34,12 @@ VISITS_PATH = ANALYTIC_DIR / "visits_long.parquet"
 ROW_MAP_PATH = INTERMEDIATE_DIR / "clinical_episode_row_map.parquet"
 MANIFEST_PATH = ANALYTIC_DIR / "clinical_episode_manifest.parquet"
 CONFLICT_PATH = (
-    REPORTS_DIR / "clinical_episode_collapse" / "09c_episode_variable_conflicts.csv"
+    EPISODE_CONFLICT_PATH
 )
 OUTPUT_BASE = (
     ANALYTIC_DIR / "visits_long_collapsed_by_clinical_episode_codebook_corrected"
 )
-QC_DIR = REPORTS_DIR / "clinical_episode_finalize"
+QC_DIR = script_output_dir(QC_DIR, __file__)
 
 FINAL_ANALYTIC_DROP_COLUMNS = {
     "time_24_hour",
@@ -1182,16 +1192,24 @@ def summary_tables(
 def main() -> None:
     """Run episode finalization and write analytical and audit artifacts."""
     args = parse_args()
-    logger = setup_logger("09d_finalize_clinical_episode_dataset")
+    with execution(__file__) as summary:
+        _run(args, summary)
+
+
+def _run(args: argparse.Namespace, summary: ExecutionSummary) -> None:
+    logger = summary.logger
     for path in (
         args.input_path,
         args.visits_path,
         args.row_map_path,
         args.manifest_path,
-        args.conflict_path,
     ):
         if not path.exists():
             raise FileNotFoundError(path)
+    if not args.conflict_path.is_file():
+        raise FileNotFoundError(
+            f"Missing conflicts: {args.conflict_path}. Run 09c_clinical_episode_collapse.py."
+        )
     before = pd.read_parquet(args.input_path)
     manifest = pd.read_parquet(args.manifest_path)
     conflicts = pd.read_csv(args.conflict_path)
@@ -1224,22 +1242,27 @@ def main() -> None:
         }
     )
     qc = pd.concat([qc, cleanup_qc], ignore_index=True)
-    args.output_base.parent.mkdir(parents=True, exist_ok=True)
-    args.qc_dir.mkdir(parents=True, exist_ok=True)
-    serialized = parquet_compatible(analytic_output)
-    serialized.to_parquet(args.output_base.with_suffix(".parquet"), index=False)
-    serialized.to_csv(args.output_base.with_suffix(".csv"), index=False)
-    log.to_csv(args.qc_dir / "09d_conflict_resolution_log.csv", index=False)
-    essdai_log.to_csv(args.qc_dir / "09d_essdai_resolution_log.csv", index=False)
-    review.to_csv(args.qc_dir / "09d_manual_review_queue.csv", index=False)
-    log[log["resolution_status"].eq("unresolved")].to_csv(
-        args.qc_dir / "09d_unresolved_conflicts.csv", index=False
+    with OutputBatch() as files:
+        serialized = parquet_compatible(analytic_output)
+        write_frame(serialized, args.output_base.with_suffix(".parquet"), "datasets", format="parquet", batch=files)
+        write_frame(serialized, args.output_base.with_suffix(".csv"), "datasets", batch=files)
+        write_frame(log, args.qc_dir / "09d_conflict_resolution_log.csv", batch=files)
+        write_frame(essdai_log, args.qc_dir / "09d_essdai_resolution_log.csv", batch=files)
+        write_frame(review, args.qc_dir / "09d_manual_review_queue.csv", batch=files)
+        write_frame(
+            log[log["resolution_status"].eq("unresolved")], args.qc_dir / "09d_unresolved_conflicts.csv",
+        batch=files,)
+        write_frame(qc, args.qc_dir / "09d_qc_summary.csv", batch=files)
+        write_frame(essdai_qc, args.qc_dir / "09d_essdai_harmonization_summary.csv", batch=files)
+        multiple = log[log["resolution_status"].eq("preserved_multiple_values")]
+        if not multiple.empty:
+            write_frame(multiple, args.qc_dir / "09d_multi_specimen_records.csv", batch=files)
+        files.publish()
+
+    summary.counts.update(
+        episodes=len(after), patients=after["patient_id"].nunique(), variables=len(analytic_output.columns),
     )
-    qc.to_csv(args.qc_dir / "09d_qc_summary.csv", index=False)
-    essdai_qc.to_csv(args.qc_dir / "09d_essdai_harmonization_summary.csv", index=False)
-    multiple = log[log["resolution_status"].eq("preserved_multiple_values")]
-    if not multiple.empty:
-        multiple.to_csv(args.qc_dir / "09d_multi_specimen_records.csv", index=False)
+    summary.results.update(resolved=int(log["resolution_status"].eq("resolved").sum()), unresolved=len(review))
     logger.info(
         "Finalized %d episodes for %d patients; resolved=%d unresolved=%d",
         len(after),

@@ -22,10 +22,10 @@ La ejecución escribe las rutas operativas relativas a la raíz. Usa una copia c
 | `data_analytic/BTRIS/20b_baseline_labs_patient_level.parquet` | Paciente con variables basales de laboratorio. |
 | `data_analytic/visits_long_collapsed_by_interval_codebook_corrected.parquet` | Paciente × intervalo. Lo lee el importador histórico de `obj1_sjd`. |
 
-Los productores verifican sus entradas, la cobertura de asignación, la unicidad de episodios y los controles de laboratorio. El orquestador se detiene al primer proceso fallido. Revisa [el contrato de entradas](docs/obj1_input_contract.md) y [la validación de esta limpieza](docs/cleanup_validation.md) antes de usar las salidas como una publicación clínica.
+Los productores verifican sus entradas, la cobertura de asignación, la unicidad de episodios y los controles de laboratorio. El orquestador se detiene al primer proceso fallido. La carpeta `outputs/<categoría>/<script>/` reúne las tablas, figuras y QC de cada productor. Cada ejecución tiene su resumen en `outputs/logs/<script>/execution.log`. Consulta [el contrato de entradas](docs/obj1_input_contract.md) y [la reorganización de salidas y su validación](docs/output_reorganization.md).
 
 `old/` conserva código y documentación históricos fuera de la ejecución y del descubrimiento de tests. El inventario y la evidencia de traslados están en [old/README.md](old/README.md).
 
 La validación de la segunda pasada reprodujo los 15 fallos de la referencia y los resolvió en la suite activa. El paso 11 conserva los IDs textuales al leer el CSV de baseline, incluidos los ceros a la izquierda. Para comparar reproducciones fija `PYTHONHASHSEED=0` en ambas ejecuciones. El paso 09c todavía deriva parte del orden de columnas de un conjunto y falta el snapshot operativo que permitiría fijar el orden contractual.
 
-La equivalencia operativa sigue pendiente de datos congelados y procedencia. El paso 09b es el único escritor automático del Parquet por intervalo. `11_codebook_value_audit.py` conserva su ruta en revisión hasta que el custodio identifique el productor del snapshot legado.
+La equivalencia operativa sigue pendiente de datos congelados y procedencia. El paso 09b es el único escritor automático del Parquet por intervalo. `11_codebook_value_audit.py` conserva su CLI independiente en revisión y escribe su candidato bajo `outputs/qc/11_codebook_value_audit/` cuando dispone de la fuente histórica verificada.

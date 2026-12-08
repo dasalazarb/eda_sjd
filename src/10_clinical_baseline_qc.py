@@ -11,14 +11,21 @@ from pathlib import Path
 
 import pandas as pd
 
-from common import ANALYTIC_DIR, REPORTS_DIR, setup_logger
+from common import (
+    ANALYTIC_DIR,
+    BASELINE_COMPARISON_PATH,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
+    write_frame,
+)
 
 INPUT_PATH = (
     ANALYTIC_DIR
     / "visits_long_collapsed_by_clinical_episode_codebook_corrected.parquet"
 )
-OUTPUT_DIR = REPORTS_DIR / "clinical_baseline"
-COMPARISON_PATH = OUTPUT_DIR / "10_clinical_baseline_comparison.csv"
+OUTPUT_DIR = BASELINE_COMPARISON_PATH.parent
+COMPARISON_PATH = BASELINE_COMPARISON_PATH
 SUMMARY_PATH = OUTPUT_DIR / "10_clinical_baseline_qc_summary.csv"
 COMPARISON_SJD_PATH = OUTPUT_DIR / "10_clinical_baseline_comparison_sjd.csv"
 SUMMARY_SJD_PATH = OUTPUT_DIR / "10_clinical_baseline_qc_summary_sjd.csv"
@@ -315,7 +322,12 @@ def build_summary(
 def main() -> None:
     """Read finalized episodes and write diagnostic CSV reports only."""
     args = parse_args()
-    logger = setup_logger("10_clinical_baseline_qc")
+    with execution(__file__) as summary:
+        _run(args, summary)
+
+
+def _run(args: argparse.Namespace, run_summary: ExecutionSummary) -> None:
+    logger = run_summary.logger
     logger.info("Reading finalized 09d episodes from %s", args.input_path)
     episodes = pd.read_parquet(args.input_path)
     logger.info("Loaded episodes rows=%d cols=%d", len(episodes), len(episodes.columns))
@@ -323,14 +335,15 @@ def main() -> None:
     summary = build_summary(comparison)
     comparison_sjd = comparison.loc[comparison["sjd_ever_1_2_4"]].copy()
     summary_sjd = build_summary(comparison, comparison_sjd)
-    args.comparison_path.parent.mkdir(parents=True, exist_ok=True)
-    args.summary_path.parent.mkdir(parents=True, exist_ok=True)
-    args.comparison_sjd_path.parent.mkdir(parents=True, exist_ok=True)
-    args.summary_sjd_path.parent.mkdir(parents=True, exist_ok=True)
-    comparison.to_csv(args.comparison_path, index=False)
-    summary.to_csv(args.summary_path, index=False)
-    comparison_sjd.to_csv(args.comparison_sjd_path, index=False)
-    summary_sjd.to_csv(args.summary_sjd_path, index=False)
+    with OutputBatch() as files:
+        write_frame(comparison, args.comparison_path, batch=files)
+        write_frame(summary, args.summary_path, batch=files)
+        write_frame(comparison_sjd, args.comparison_sjd_path, batch=files)
+        write_frame(summary_sjd, args.summary_sjd_path, batch=files)
+        files.publish()
+
+    run_summary.counts.update(patients=len(comparison), episodes=len(episodes))
+    run_summary.results.update(summary.iloc[0].to_dict())
     logger.info("Saved %s rows=%d", args.comparison_path, len(comparison))
     logger.info("Saved %s rows=%d", args.summary_path, len(summary))
     logger.info("Saved %s rows=%d", args.comparison_sjd_path, len(comparison_sjd))

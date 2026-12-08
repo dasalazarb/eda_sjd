@@ -17,3 +17,5 @@ restricted/
 *.npy
 *.safetensors
 *.log
+logs/
+*.html

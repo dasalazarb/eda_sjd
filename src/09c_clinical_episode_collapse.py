@@ -16,14 +16,16 @@ import pandas as pd
 
 from common import (
     ANALYTIC_DIR,
+    EPISODE_CONFLICT_PATH,
     INTERMEDIATE_DIR,
     MISSING_TOKENS,
-    REPORTS_DIR,
+    execution,
+    ExecutionSummary,
+    OutputBatch,
     print_kv,
     print_script_overview,
     print_step,
-    save_parquet_and_csv,
-    setup_logger,
+    write_frame,
 )
 
 INPUT_PATH = ANALYTIC_DIR / "visits_long.parquet"
@@ -32,7 +34,7 @@ MANIFEST_PATH = ANALYTIC_DIR / "clinical_episode_manifest.parquet"
 OUTPUT_BASE = (
     ANALYTIC_DIR / "visits_long_collapsed_by_clinical_episode_codebook_not_clean"
 )
-QC_DIR = REPORTS_DIR / "clinical_episode_collapse"
+QC_DIR = EPISODE_CONFLICT_PATH.parent
 OLD_COLLAPSE_PATH = (
     ANALYTIC_DIR / "visits_long_collapsed_by_interval_codebook_not_clean.parquet"
 )
@@ -817,7 +819,12 @@ def print_output_summary(
 def main() -> None:
     """Run clinical-episode collapse, hard validation, and QC report creation."""
     args = parse_args()
-    logger = setup_logger("09c_clinical_episode_collapse")
+    with execution(__file__) as summary:
+        _run(args, summary)
+
+
+def _run(args: argparse.Namespace, summary: ExecutionSummary) -> None:
+    logger = summary.logger
     print_script_overview(
         "09c_clinical_episode_collapse.py",
         "Collapse variables inside the clinical episodes already defined by step 08c.",
@@ -845,23 +852,28 @@ def main() -> None:
     qc = build_qc(visits, joined, manifest, output, conflicts, assignment_qc)
 
     print_step(5, "Write analytic tables and QC reports")
-    args.output_base.parent.mkdir(parents=True, exist_ok=True)
-    args.qc_dir.mkdir(parents=True, exist_ok=True)
-    save_parquet_and_csv(output, args.output_base, logger)
-    conflicts.to_csv(args.qc_dir / "09c_episode_variable_conflicts.csv", index=False)
-    qc.to_csv(args.qc_dir / "09c_qc_summary.csv", index=False)
-    build_row_counts(output).to_csv(
-        args.qc_dir / "09c_episode_row_counts.csv", index=False
+    with OutputBatch() as files:
+        write_frame(output, args.output_base.with_suffix(".parquet"), "datasets", format="parquet", batch=files)
+        write_frame(output, args.output_base.with_suffix(".csv"), "datasets", batch=files)
+        write_frame(conflicts, args.qc_dir / EPISODE_CONFLICT_PATH.name, batch=files)
+        write_frame(qc, args.qc_dir / "09c_qc_summary.csv", batch=files)
+        write_frame(build_row_counts(output), args.qc_dir / "09c_episode_row_counts.csv", batch=files)
+        write_frame(build_review_examples(output, conflicts), args.qc_dir / "09c_review_examples.csv", batch=files)
+        before_after_created = OLD_COLLAPSE_PATH.exists()
+        if before_after_created:
+            old = pd.read_parquet(OLD_COLLAPSE_PATH)
+            write_frame(
+                build_before_after(old, output, conflicts),
+                args.qc_dir / "09c_before_after_summary.csv",
+                batch=files,
+            )
+        files.publish()
+
+    summary.counts.update(
+        visits=len(visits), patients=output["patient_id"].nunique(),
+        episodes=len(output), variables=len(output.columns),
     )
-    build_review_examples(output, conflicts).to_csv(
-        args.qc_dir / "09c_review_examples.csv", index=False
-    )
-    before_after_created = OLD_COLLAPSE_PATH.exists()
-    if before_after_created:
-        old = pd.read_parquet(OLD_COLLAPSE_PATH)
-        build_before_after(old, output, conflicts).to_csv(
-            args.qc_dir / "09c_before_after_summary.csv", index=False
-        )
+    summary.results["conflicts"] = len(conflicts)
     print_output_summary(
         output,
         conflicts,
