@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from time import perf_counter
 
 import pandas as pd
 
@@ -352,113 +353,93 @@ def _merge_same_date_intervals(
     )
 
 
-def _build_aggregated_columns(sorted_visits: pd.DataFrame, group_cols: list[str]) -> dict[str, object]:
-    aggregated: dict[str, object] = {}
+def _collapse_normalized(series: pd.Series):
+    """Same collapse rule, without normalizing a column once per group."""
+    unique_values = sorted({str(v).strip() for v in series if pd.notna(v)})
+    return " | ".join(unique_values) if unique_values else pd.NA
+
+
+def _collapse_visits(sorted_visits: pd.DataFrame, group_cols: list[str]) -> pd.DataFrame:
+    prepared = sorted_visits.copy()
+    aggregated = {}
     for col in sorted_visits.columns:
         if col in group_cols:
             continue
         if str(col).endswith("age_at_visit"):
             aggregated[col] = _collapse_age_at_visit_column
         else:
-            aggregated[col] = _collapse_column
-    return aggregated
+            source = sorted_visits[col]
+            if pd.api.types.is_object_dtype(source) or pd.api.types.is_string_dtype(source):
+                # Preserve the original aggregation dtype and normalize only once.
+                prepared[col] = _normalize_missing_values(source).astype(source.dtype)
+            aggregated[col] = _collapse_normalized
+    return prepared.groupby(group_cols, as_index=False).agg(aggregated)
 
 
-def _build_variable_audit(
-    visits: pd.DataFrame,
-    group_cols: list[str],
-    excluded_cols: set[str],
-) -> pd.DataFrame:
-    rows: list[dict[str, object]] = []
-    group_size = visits.groupby(group_cols).size().rename("n_rows_group")
-    repeated_mask = group_size > 1
-
-    for col in visits.columns:
-        if col in excluded_cols:
-            continue
-
-        normalized_col = _normalize_missing_values(visits[col])
-        grouped = normalized_col.groupby([visits[g] for g in group_cols])
-        non_missing_count = grouped.apply(lambda s: s.notna().sum())
-        distinct_non_missing = grouped.apply(lambda s: s.dropna().nunique())
-
-        affected_groups = int((repeated_mask & (non_missing_count > 0)).sum())
-        conflict_groups = int((repeated_mask & (distinct_non_missing > 1)).sum())
-        complementary_groups = int((repeated_mask & (non_missing_count > 0) & (distinct_non_missing == 1)).sum())
-
-        rows.append(
-            {
-                "variable": col,
-                "groups_with_repeated_rows": int(repeated_mask.sum()),
-                "affected_groups": affected_groups,
-                "complementary_groups": complementary_groups,
-                "conflict_groups": conflict_groups,
-                "pct_conflict_among_affected": round(
-                    (100 * conflict_groups / affected_groups) if affected_groups else 0.0,
-                    2,
-                ),
-                "pct_complementary_among_affected": round(
-                    (100 * complementary_groups / affected_groups) if affected_groups else 0.0,
-                    2,
-                ),
-            }
-        )
-
-    audit = pd.DataFrame(rows).sort_values(
-        ["conflict_groups", "complementary_groups", "affected_groups"],
-        ascending=False,
-    )
-    return audit
-
-
-def _build_conflict_examples(
+def _build_audits(
     visits: pd.DataFrame,
     group_cols: list[str],
     excluded_cols: set[str],
     max_examples_per_variable: int = 25,
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Compute audit counts and examples from repeated groups only."""
+    rows: list[dict[str, object]] = []
     examples: list[dict[str, object]] = []
-
-    repeated_groups = visits.groupby(group_cols).size().rename("n_rows")
-    repeated_groups = repeated_groups[repeated_groups > 1]
-    if repeated_groups.empty:
-        return pd.DataFrame(columns=[*group_cols, "variable", "observed_values", "collapsed_value"])
-
-    repeated_index = set(repeated_groups.index)
+    groups = visits.groupby(group_cols, sort=False)
+    sizes = groups.size()
+    n_repeated = int((sizes > 1).sum())
+    repeated = visits.loc[groups[group_cols[0]].transform("size").gt(1)]
+    keys = [repeated[g] for g in group_cols]
+    positions = repeated.groupby(group_cols, sort=False).indices if n_repeated else {}
 
     for col in visits.columns:
         if col in excluded_cols:
             continue
+        affected = conflicts = complementary = 0
+        if n_repeated:
+            normalized = _normalize_missing_values(repeated[col])
+            grouped = normalized.groupby(keys, sort=False)
+            non_missing = grouped.count()
+            distinct = grouped.nunique(dropna=True)
+            affected = int((non_missing > 0).sum())
+            conflicts = int((distinct > 1).sum())
+            complementary = int(((non_missing > 0) & (distinct == 1)).sum())
 
-        sample_n = 0
-        for keys, group in visits.groupby(group_cols, sort=False):
-            if keys not in repeated_index:
-                continue
+            # The legacy example rule compares rendered strings, not numeric
+            # equality (e.g. 0.0 versus -0.0). Keep both definitions intact.
+            if isinstance(normalized.dtype, pd.StringDtype):
+                rendered = normalized
+                example_distinct = distinct
+            else:
+                rendered = normalized.map(
+                    lambda value: str(value).strip() if pd.notna(value) else pd.NA
+                )
+                example_distinct = rendered.groupby(keys, sort=False).nunique(dropna=True)
+            candidates = example_distinct[example_distinct > 1].index
+            for key in candidates[:max(1, max_examples_per_variable)]:
+                unique_values = sorted(set(rendered.iloc[positions[key]].dropna()))
+                record = dict(zip(group_cols, key if isinstance(key, tuple) else (key,)))
+                value = " | ".join(unique_values)
+                examples.append({**record, "variable": col, "observed_values": value,
+                                 "collapsed_value": value})
 
-            normalized = _normalize_missing_values(group[col])
-            unique_values = sorted({str(v).strip() for v in normalized.dropna() if pd.notna(v)})
-            if len(unique_values) <= 1:
-                continue
+        rows.append(
+            {
+                "variable": col,
+                "groups_with_repeated_rows": n_repeated,
+                "affected_groups": affected,
+                "complementary_groups": complementary,
+                "conflict_groups": conflicts,
+                "pct_conflict_among_affected": round(100 * conflicts / affected if affected else 0.0, 2),
+                "pct_complementary_among_affected": round(100 * complementary / affected if affected else 0.0, 2),
+            }
+        )
+    audit = pd.DataFrame(rows).sort_values(
+        ["conflict_groups", "complementary_groups", "affected_groups"], ascending=False,
+    )
+    example_columns = [*group_cols, "variable", "observed_values", "collapsed_value"]
+    return audit, pd.DataFrame(examples, columns=example_columns)
 
-            record: dict[str, object] = {}
-            if not isinstance(keys, tuple):
-                keys = (keys,)
-            for idx, key_col in enumerate(group_cols):
-                record[key_col] = keys[idx]
-
-            record["variable"] = col
-            record["observed_values"] = " | ".join(unique_values)
-            record["collapsed_value"] = _collapse_column(group[col])
-            examples.append(record)
-
-            sample_n += 1
-            if sample_n >= max_examples_per_variable:
-                break
-
-    if not examples:
-        return pd.DataFrame(columns=[*group_cols, "variable", "observed_values", "collapsed_value"])
-
-    return pd.DataFrame(examples)
 
 
 def main() -> None:
@@ -523,8 +504,9 @@ def _run(config: CollapseConfig, summary: ExecutionSummary) -> None:
     print_step(4, "Audit complementarity vs conflicts per variable")
     excluded_cols = {subject_col, interval_col}
     analysis_excluded_cols = excluded_cols | ANALYSIS_EXCLUDED_VARS
-    variable_audit = _build_variable_audit(visits, group_cols, analysis_excluded_cols)
-    conflict_examples = _build_conflict_examples(visits, group_cols, analysis_excluded_cols)
+    started = perf_counter()
+    variable_audit, conflict_examples = _build_audits(visits, group_cols, analysis_excluded_cols)
+    logger.info("Step 4 audit duration: %.3f s", perf_counter() - started)
 
     print_step(5, "Export reports")
     qc_dir = script_output_dir(QC_DIR, __file__)
@@ -540,8 +522,10 @@ def _run(config: CollapseConfig, summary: ExecutionSummary) -> None:
         sort_cols = [c for c in sort_cols if c in visits.columns]
         sorted_visits = visits.sort_values(sort_cols)
 
-        aggregated = _build_aggregated_columns(sorted_visits, group_cols)
-        collapsed = sorted_visits.groupby(group_cols, as_index=False).agg(aggregated)
+        started = perf_counter()
+        collapsed = _collapse_visits(sorted_visits, group_cols)
+        logger.info("Step 6 interval aggregation duration: %.3f s", perf_counter() - started)
+        started = perf_counter()
         collapsed, merged_suffix_pairs = _merge_ans_autonomic_columns(collapsed)
         collapsed, same_date_merge_report = _merge_same_date_intervals(
             collapsed,
@@ -549,6 +533,7 @@ def _run(config: CollapseConfig, summary: ExecutionSummary) -> None:
             interval_col=interval_col,
             visit_date_col=visit_date_col,
         )
+        logger.info("Step 6 harmonization and same-date merge duration: %.3f s", perf_counter() - started)
         write_frame(same_date_merge_report, qc_dir / "09_same_date_interval_merge_report.csv")
         save_parquet_and_csv(
             collapsed, ANALYTIC_DIR / "visits_long_collapsed_by_interval_codebook_not_clean", logger,
@@ -582,6 +567,7 @@ def _run(config: CollapseConfig, summary: ExecutionSummary) -> None:
     )
     print_kv("Interval collapse audit", metrics)
     print_step(7, "Build targeted EDA for visits and the collapsed dataset")
+    started = perf_counter()
     sheets = {}
     sheets = merge_sheet_dicts(
         sheets,
@@ -599,6 +585,7 @@ def _run(config: CollapseConfig, summary: ExecutionSummary) -> None:
         )
     workbook = write_eda_sheets_xlsx(script_output_dir(TABLES_DIR, __file__) / "eda_summary.xlsx", sheets)
     logger.info("Saved EDA workbook: %s", workbook)
+    logger.info("Step 7 EDA and workbook duration: %.3f s", perf_counter() - started)
 
     logger.info(
         "Saved reports: interval_collapse_{repeated_groups,window_stats,window_summary,variable_audit,conflict_examples}.csv"
