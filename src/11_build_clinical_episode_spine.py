@@ -60,6 +60,11 @@ BASELINE_COLUMNS = [
     "clinical_baseline_episode_id",
     "clinical_baseline_date",
 ]
+BASELINE_PROVENANCE_COLUMNS = [
+    "original_clinical_baseline_episode_id",
+    "original_clinical_baseline_date",
+    "clinical_baseline_selection_reason",
+]
 TRUE_VALUES = {"true", "1", "yes", "y", "t"}
 FALSE_VALUES = {"false", "0", "no", "n", "f"}
 
@@ -134,7 +139,9 @@ def build_spines(
     """
     validate_inputs(episodes, baseline)
     before_ids = set(episodes["clinical_episode_id"])
-    baseline_fields = baseline[BASELINE_COLUMNS].copy()
+    baseline_fields = baseline[
+        BASELINE_COLUMNS + [column for column in BASELINE_PROVENANCE_COLUMNS if column in baseline]
+    ].copy()
     baseline_fields["sjd_ever_1_2_4"] = _strict_bool(
         baseline_fields["sjd_ever_1_2_4"], "sjd_ever_1_2_4"
     )
@@ -153,6 +160,12 @@ def build_spines(
         .eq(baseline_ids)
         .reindex(spine_all.index, fill_value=False)
     )
+    order = spine_all.sort_values(["patient_id", "episode_start_date", "clinical_episode_id"])
+    baseline_reached = order.groupby("patient_id")["is_clinical_baseline"].cummax()
+    spine_all["is_pre_clinical_baseline"] = (
+        (~baseline_reached & order["clinical_baseline_episode_id"].notna())
+        .reindex(spine_all.index)
+    )
     hard_qc(spine_all)
 
     spine_sjd = spine_all.loc[spine_all["sjd_ever_1_2_4"]].copy()
@@ -168,6 +181,9 @@ def hard_qc(spine: pd.DataFrame) -> None:
     baselines_per_patient = spine.groupby("patient_id")["is_clinical_baseline"].sum()
     if baselines_per_patient.gt(1).any():
         raise ValueError("hard QC: a patient has more than one clinical baseline")
+    expected = spine.groupby("patient_id")["clinical_baseline_episode_id"].count().gt(0)
+    if not baselines_per_patient.eq(expected.astype(int)).all():
+        raise ValueError("hard QC: inconsistent clinical baseline episode assignment")
 
 
 def build_qc(
@@ -267,7 +283,11 @@ def _run(args: argparse.Namespace, summary: ExecutionSummary) -> None:
         )
     baseline = pd.read_csv(
         args.baseline_path,
-        dtype={"patient_id": str, "clinical_baseline_episode_id": str},
+        dtype={
+            "patient_id": str,
+            "clinical_baseline_episode_id": str,
+            "original_clinical_baseline_episode_id": str,
+        },
     )
     spine_all, spine_sjd = build_spines(episodes, baseline)
     qc = build_qc(episodes, spine_all, spine_sjd)

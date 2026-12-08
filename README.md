@@ -24,6 +24,8 @@ La ejecución escribe las rutas operativas relativas a la raíz. Usa una copia c
 
 Los productores verifican sus entradas, la cobertura de asignación, la unicidad de episodios y los controles de laboratorio. El orquestador se detiene al primer proceso fallido. La carpeta `outputs/<categoría>/<script>/` reúne las tablas, figuras y QC de cada productor. Cada ejecución tiene su resumen en `outputs/logs/<script>/execution.log`. Consulta [el contrato de entradas](docs/obj1_input_contract.md) y [la reorganización de salidas y su validación](docs/output_reorganization.md).
 
+El baseline clínico es el primer episodio clínico fechado con ESSDAI en [0, 123] o ESSPRI observado con sus tres componentes en [0, 10]. Se conserva el episodio clínico original como procedencia y todas las filas históricas. Los pacientes sin candidato permanecen en la espina con baseline nulo. El episodio clínico seleccionado puede seguir sin clasificación Pop, que conserva su propio índice.
+
 Los ejecutables 08c, 09d, 20 y 20b coordinan sus cálculos mediante paquetes internos en `src/_internal/`. El mapa de responsabilidades y la comparación con la revisión anterior están en [Modularización de productores](docs/modularization.md).
 
 `old/` conserva código y documentación históricos fuera de la ejecución y del descubrimiento de tests. El inventario y la evidencia de traslados están en [old/README.md](old/README.md).

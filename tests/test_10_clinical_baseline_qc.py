@@ -82,3 +82,65 @@ def test_summary_reports_requested_counts_and_reasons() -> None:
     assert summary["n_clinical_but_not_pop_classifiable"] == 1
     assert summary["n_without_clinical_baseline"] == 1
     assert summary["n_reason_first_episode_research_only"] == 1
+
+
+@pytest.mark.parametrize(
+    ("scores", "expected", "status"),
+    [
+        ([(0, None), (7, 5)], 0, "Unclassified_low_ESSDAI_missing_ESSPRI"),
+        ([(None, 0), (7, 5)], 0, "Unclassified_missing_ESSDAI"),
+        ([(None, None), (5, None)], 1, "Pop1"),
+        ([(None, None), (None, 6), (3, 6), (7, 5)], 1, "Unclassified_missing_ESSDAI"),
+        ([(None, None), (124, 11), (3, 4)], 2, "Pop3"),
+        ([(-1, 10), (5, 1)], 0, "Unclassified_missing_ESSDAI"),
+        ([(None, (0, 0, 11)), (4, 6)], 1, "Pop2"),
+        ([(None, None), ("bad", -1)], None, None),
+    ],
+)
+def test_selects_first_clinical_episode_with_a_valid_scale(scores, expected, status):
+    template = episodes().iloc[1].to_dict()
+    rows = []
+    for index, (essdai, esspri) in enumerate(scores):
+        components = esspri if isinstance(esspri, tuple) else (esspri,) * 3
+        date = pd.Timestamp("2024-01-01") + pd.Timedelta(days=index)
+        rows.append({
+            **template,
+            "clinical_episode_id": f"e{index}",
+            "episode_start_date": date,
+            "clinical_anchor_date": date,
+            module.ESSDAI_TOTAL_COL: essdai,
+            **dict(zip(module.ESSPRI_COMPONENT_COLS, components)),
+        })
+    source = pd.DataFrame(rows[::-1])
+    original = source.copy(deep=True)
+    result = module.build_comparison(source).iloc[0]
+    pd.testing.assert_frame_equal(source, original)
+    assert result["original_clinical_baseline_episode_id"] == "e0"
+    assert result["n_episodes"] == len(scores)
+    if expected is None:
+        assert pd.isna(result["clinical_baseline_episode_id"])
+        assert result["clinical_baseline_selection_reason"] == "no_eligible_clinical_evaluation"
+        assert result["baseline_manual_review_required"]
+    else:
+        assert result["clinical_baseline_episode_id"] == f"e{expected}"
+        assert result["days_shifted_from_original_clinical_baseline"] == expected
+        assert result["baseline_pop_status_detailed"] == status
+
+
+def test_same_day_episodes_use_existing_id_tiebreaker():
+    template = episodes().iloc[1].to_dict()
+    source = pd.DataFrame([
+        {**template, "clinical_episode_id": "e3"},
+        {**template, "clinical_episode_id": "e2"},
+        {
+            **template,
+            "clinical_episode_id": "e1",
+            module.ESSDAI_TOTAL_COL: None,
+            **dict.fromkeys(module.ESSPRI_COMPONENT_COLS),
+        },
+    ])
+    result = module.build_comparison(source).iloc[0]
+    assert result["original_clinical_baseline_episode_id"] == "e1"
+    assert result["clinical_baseline_episode_id"] == "e2"
+    assert result["days_shifted_from_original_clinical_baseline"] == 0
+    assert not result["has_later_eligible_clinical_evaluation"]

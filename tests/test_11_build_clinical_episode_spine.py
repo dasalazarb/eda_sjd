@@ -149,3 +149,24 @@ def test_cli_preserves_numeric_looking_patient_ids(tmp_path: Path, monkeypatch) 
     restored = pd.read_parquet(output_path)
     assert restored["patient_id"].tolist() == ["0001", "0001", "1"]
     assert restored["is_clinical_baseline"].tolist() == [False, True, False]
+
+
+
+def test_spine_propagates_baseline_provenance_and_keeps_prior_episode():
+    comparison = baselines()
+    comparison["original_clinical_baseline_episode_id"] = ["p1_e1", pd.NA, "p3_e1"]
+    comparison["original_clinical_baseline_date"] = ["2024-01-01", pd.NA, "2024-04-01"]
+    comparison["clinical_baseline_selection_reason"] = [
+        "first_eligible_after_original", "no_eligible_clinical_evaluation", "original_eligible",
+    ]
+    source = episodes()
+    spine, _ = module.build_spines(source, comparison)
+    pd.testing.assert_frame_equal(spine[source.columns], source)
+    prior, selected = [spine.set_index("clinical_episode_id").loc[key] for key in ("p1_e1", "p1_e2")]
+    assert prior["is_pre_clinical_baseline"]
+    assert not prior["is_clinical_baseline"]
+    assert selected["is_clinical_baseline"]
+    assert not selected["is_pre_clinical_baseline"]
+    assert selected["original_clinical_baseline_episode_id"] == "p1_e1"
+    assert selected["clinical_baseline_selection_reason"] == "first_eligible_after_original"
+    assert not spine.loc[spine["patient_id"].eq("p2"), "is_pre_clinical_baseline"].any()
