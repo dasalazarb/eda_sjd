@@ -125,3 +125,18 @@ def test_esspri_form_provenance_and_lab_coobservation_are_independent() -> None:
     records = coverage(visit, pd.Index(["p1", "no-baseline"]), {"selected": masks["ESSDAI + labs ≤14 d"]}, "measure")
     baseline = next(row for row in records if row["scope"] == "baseline")
     assert (baseline["n"], baseline["N"], baseline["pct"]) == (1, 2, 50)
+
+
+def test_obj1_diagnostic_excludes_exception_message() -> None:
+    import runpy
+
+    bridge = Path(__file__).resolve().parents[1] / "src" / "_internal" / "temporal_episode_sensitivity" / "obj1.py"
+    safe_diagnostic = runpy.run_path(str(bridge))["safe_diagnostic"]
+    try:
+        raise ValueError("synthetic-private-value")
+    except ValueError as error:
+        diagnostic = safe_diagnostic(error)
+    assert "ValueError" in diagnostic
+    assert "test_obj1_diagnostic_excludes_exception_message" in diagnostic
+    assert "synthetic-private-value" not in diagnostic
+    assert str(bridge.parent) not in diagnostic

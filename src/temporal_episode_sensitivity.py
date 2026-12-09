@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -78,7 +79,11 @@ def _obj1(command: str, directory: Path, root: Path) -> None:
         capture_output=True, text=True, check=False,
     )
     if result.returncode:
-        raise ExperimentError(f"Falló el proceso aislado de OBJ1 en {command} (salida {result.returncode})")
+        # Only accept the bridge's deliberately sanitized diagnostic, never raw stderr.
+        diagnostic = next((line for line in result.stderr.splitlines()
+                           if re.fullmatch(r"OBJ1_DIAGNOSTIC: [A-Za-z0-9_.: <>-]+", line)), "")
+        detail = f" | {diagnostic}" if diagnostic else ""
+        raise ExperimentError(f"Falló el proceso aislado de OBJ1 en {command} (salida {result.returncode}){detail}")
 
 
 def _tag(frame: pd.DataFrame, scenario: str) -> pd.DataFrame:
@@ -210,6 +215,15 @@ def run(work: Path, monitor) -> str:
             roster = pd.read_parquet(work / "roster.parquet")
             if population.empty:
                 raise ExperimentError("El padrón y el spine SjD no comparten pacientes según OBJ1")
+            monitor.logger.info("Preflight OBJ1: spine, POP y PROs sin laboratorios")
+            with TemporaryDirectory(prefix="obj1-preflight-", dir=work) as location:
+                preflight = Path(location)
+                reference = pd.read_parquet(work / "reference.parquet")
+                reference.loc[reference["patient_id"].isin(population)].to_parquet(
+                    preflight / "fixed_spine.parquet", index=False,
+                )
+                _obj1("scenario", preflight, obj_root)
+            monitor.logger.info("Preflight OBJ1: PASS")
             tokens = pd.read_parquet(work / "tokens.parquet")
             reference_map = pd.read_parquet(paths["row_map"]) if snapshot["row_map"] else None
             catalog_path = paths["final"] if snapshot["final"] else SPINE_PATH
@@ -271,6 +285,8 @@ def run(work: Path, monitor) -> str:
                 obj_qc = json.loads((scenario_work / "obj1_qc.json").read_text())
                 if "lab_selection_error" in obj_qc:
                     lab_error = f"Falló selección de serología OBJ1 ({obj_qc['lab_selection_error']})."
+                    if obj_qc.get("lab_selection_trace"):
+                        lab_error += " " + obj_qc["lab_selection_trace"]
                 stage_qc.update(obj_qc)
                 labs_path = scenario_work / "selected_labs.parquet"
                 labs = pd.read_parquet(labs_path) if labs_path.is_file() and not lab_error else None
@@ -332,8 +348,9 @@ def run(work: Path, monitor) -> str:
             failures = True
             row["status"] = "FAILED"
             stages[name] = stage
-            alerts.append(f"{name}: falló {stage} ({type(error).__name__}).")
-            monitor.logger.error("%s | %s | %s", name, stage, type(error).__name__)
+            detail = str(error) if isinstance(error, ExperimentError) else type(error).__name__
+            alerts.append(f"{name}: falló {stage} ({detail}).")
+            monitor.logger.error("%s | %s | %s", name, stage, detail)
         row["duration_seconds"] = round(perf_counter() - tick, 3)
         checks.extend({"scenario": name, "check": key, "value": value, "status": row["status"]}
                       for key, value in stage_qc.items())

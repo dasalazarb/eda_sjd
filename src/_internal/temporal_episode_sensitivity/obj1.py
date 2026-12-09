@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import sys
+import traceback
 from pathlib import Path
 
 import pandas as pd
@@ -14,6 +15,15 @@ import pandas as pd
 import common
 
 KEY = ["patient_id", "clinical_episode_id"]
+
+
+def safe_diagnostic(error: Exception) -> str:
+    """Report exception type and stack locations only, never values or messages."""
+    locations = [
+        f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+        for frame in traceback.extract_tb(error.__traceback__)
+    ]
+    return " > ".join([type(error).__name__, *locations])
 
 
 def describe(root: Path) -> None:
@@ -180,6 +190,7 @@ def scenario(directory: Path) -> None:
             metrics.update(select_labs(directory, all_episodes, clinical))
         except Exception as exc:
             metrics["lab_selection_error"] = type(exc).__name__
+            metrics["lab_selection_trace"] = safe_diagnostic(exc)
     (directory / "obj1_qc.json").write_text(json.dumps(metrics))
 
 
@@ -189,4 +200,4 @@ if __name__ == "__main__":
         job(Path(sys.argv[2]))
     except Exception as error:
         # Canonical exception values can contain patient identifiers.
-        sys.exit(f"OBJ1 {sys.argv[1]} failed ({type(error).__name__})")
+        sys.exit(f"OBJ1_DIAGNOSTIC: {safe_diagnostic(error)}")
