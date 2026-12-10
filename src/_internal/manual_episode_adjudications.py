@@ -49,6 +49,15 @@ def apply_episode_adjudications(units, assigner, path, raw_dir, *, include_pair_
             raise ValueError(f'Invalid adjudicated group #{n}; {type(exc).__name__}; verify source identity, dates, overlap and anchor') from None
     remaining=units.loc[~units['row_id_raw'].astype(str).isin(used)].copy()
     # The production interval assigner supports empty residual partitions.
+    # Protected manual clinical episodes count as competing destinations, never
+    # receive automatic rows. Historical sensitivity assigners keep their API.
+    from .s08c_clinical_episode_map.interval_assignment import assign_by_interval
+    if assigner is assign_by_interval:
+        kwargs["protected_principals"] = [
+            (anchor["patient_id"], _stable_id("EP_",anchor["patient_id"],part["row_id_raw"]),
+             anchor["collection_date"],anchor["interval_name"])
+            for g,part,anchor in verified if g["clinical"]
+        ]
     automatic=assigner(remaining,include_pair_records=include_pair_records,**kwargs)
     attrs=dict(automatic.attrs); automatic.attrs={}; parts=[automatic]; manual_audit=[]
     for g,part,anchor in verified:

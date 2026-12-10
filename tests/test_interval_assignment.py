@@ -106,3 +106,49 @@ def test_15d_labels_share_natural_history_without_date_limit():
     only = assign_by_interval(extra)
     assert only.representative_interval.eq("Natural History Protocol 478 Interval").all()
     assert only.clinical_visit.all()
+
+
+def test_optional_unique_window_and_competition():
+    _, units = fixture()
+    main = units.loc[units.row_id_raw.eq("r1")].copy()
+    main["collection_date"] = pd.Timestamp("2020-01-01")
+    opt = units.loc[units.row_id_raw.eq("r5")].copy()
+    opt["collection_date"] = pd.Timestamp("2020-01-01") + pd.Timedelta(days=210)
+    pair = pd.concat([main,opt],ignore_index=True)
+    assigned = assign_by_interval(pair)
+    assert assigned.clinical_episode_id.nunique()==1
+    assert assigned.representative_date.eq(pd.Timestamp("2020-01-01")).all()
+    assert assigned.set_index("row_id_raw").loc["r5","optional_adjudication"]=="attached_to_main"
+    assert assigned.attrs["performance_metrics"]["optional_groups_attached"]==1
+    for delta in [-210,210,211,-211]:
+        pair.loc[pair.row_id_raw.eq("r5"),"collection_date"] = pd.Timestamp("2020-01-01")+pd.Timedelta(days=delta)
+        assert assign_by_interval(pair).clinical_episode_id.nunique()==(1 if abs(delta)<=210 else 2)
+    pair.loc[pair.row_id_raw.eq("r5"),"collection_date"]=pd.Timestamp("2020-02-01")
+    second = units.loc[units.row_id_raw.eq("r3")].copy()
+    second["collection_date"]=pd.Timestamp("2020-06-01")
+    conflict = assign_by_interval(pd.concat([pair,second],ignore_index=True))
+    assert conflict.clinical_episode_id.nunique()==3
+    assert conflict.set_index("row_id_raw").loc["r5","optional_adjudication"]=="competing_intervals"
+    assert conflict.attrs["performance_metrics"]["optional_groups_competing"]==1
+    protected = assign_by_interval(pair,protected_principals=[("A","manual",pd.Timestamp("2020-06-01"),"Second")])
+    assert protected.clinical_episode_id.nunique()==2
+    assert protected.attrs["performance_metrics"]["optional_groups_competing"]==1
+    only = assign_by_interval(pair.loc[pair.row_id_raw.eq("r5")],protected_principals=[("A","manual",pd.Timestamp("2020-06-01"),"Second")])
+    assert only.attrs["performance_metrics"]["optional_groups_protected"]==1
+
+
+def test_optional_groups_not_split_or_chained():
+    _, units = fixture()
+    main = units.loc[units.row_id_raw.eq("r1")].copy()
+    main["collection_date"]=pd.Timestamp("2020-01-01")
+    opts=units.loc[units.row_id_raw.isin(["r5","r6"])].copy()
+    opts["collection_date"]=pd.to_datetime(["2020-02-01","2021-02-01"])
+    assigned=assign_by_interval(pd.concat([main,opts],ignore_index=True))
+    assert assigned.clinical_episode_id.nunique()==2
+    assert assigned.attrs["optional_adjudication"].iloc[0]["decision"]=="incomplete_window"
+    opts.loc[opts.row_id_raw.eq("r6"),"interval_normalized"]="optional evaluation 3"
+    opts.loc[opts.row_id_raw.eq("r6"),"interval_name"]="Optional Evaluation 3"
+    opts["collection_date"]=pd.to_datetime(["2020-07-01","2021-01-01"])
+    assigned=assign_by_interval(pd.concat([main,opts],ignore_index=True))
+    assert assigned.clinical_episode_id.nunique()==2
+    assert assigned.attrs["performance_metrics"]["optional_groups_attached"]==1
