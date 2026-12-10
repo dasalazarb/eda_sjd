@@ -1,15 +1,13 @@
-"""Reconstruct clinical episodes without fragmenting ordinary intervals by date.
+"""Reconstruct clinical episodes using explicit adjudications and normalized intervals.
 
-The assignment order is deliberate: ordinary intervals are consolidated first,
-15-D Optional records are adjudicated against Natural History, remaining Optional
-records are clustered with complete-link compatibility, and those clusters are
-then compared with (but never allowed to join) principal episodes. Source dates
-and values remain immutable; representative dates are navigation aids only.
+Manual groups are reserved first. Remaining source rows are grouped by patient
+and normalized interval without temporal thresholds. Source dates and values
+remain immutable. The historical assign_episodes function remains available
+for the original sensitivity experiment.
 
-The default ``standard`` QC mode writes provenance only for exact
-``(clinical_episode_id, variable)`` conflict keys and skips pair-level detail.
-Use ``--qc-mode full`` for exhaustive provenance and enriched Optional pair QC,
-and ``--write-core-csv`` only when wide compatibility CSVs are required.
+The standard QC mode writes provenance for exact conflict keys. Use
+--qc-mode full for exhaustive provenance, and --write-core-csv only when
+wide compatibility CSVs are needed.
 """
 
 from __future__ import annotations
@@ -38,6 +36,7 @@ from common import (
 )
 
 from _internal.manual_episode_adjudications import apply_episode_adjudications
+from _internal.s08c_clinical_episode_map.interval_assignment import assign_by_interval
 from _internal.s08c_clinical_episode_map.assignment import (
     EpisodeState as EpisodeState,
     RowSignature as RowSignature,
@@ -242,7 +241,7 @@ def _run(args: argparse.Namespace, run_summary: ExecutionSummary, files: OutputB
         logger.info("[08c] INPUT DONE | rows=%d | seconds=%.2f", len(raw), metrics["read_seconds"])
 
         started = perf_counter()
-        logger.info("[08c] ASSIGNMENT START | matching progress follows")
+        logger.info("[08c] ASSIGNMENT START | manual adjudications, then normalized interval")
         source, provenance_columns = prepare_visits(raw)
         flagged = add_presence_flags(source)
         clinical_columns = _data_columns(flagged)
@@ -260,7 +259,7 @@ def _run(args: argparse.Namespace, run_summary: ExecutionSummary, files: OutputB
                     len(source), len(clinical_columns), metrics["presence_masks_seconds"])
         checkpoint("preparation_complete")
         assigned_units = apply_episode_adjudications(
-            units, assign_episodes,
+            units, assign_by_interval,
             RAW_DIR / "manual_episode_adjudications.local.json", RAW_DIR,
             include_pair_records=args.qc_mode == "full",
         )

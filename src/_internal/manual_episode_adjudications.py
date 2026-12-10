@@ -48,9 +48,7 @@ def apply_episode_adjudications(units, assigner, path, raw_dir, *, include_pair_
         except (KeyError,TypeError,ValueError,IndexError) as exc:
             raise ValueError(f'Invalid adjudicated group #{n}; {type(exc).__name__}; verify source identity, dates, overlap and anchor') from None
     remaining=units.loc[~units['row_id_raw'].astype(str).isin(used)].copy()
-    # The automatic assigner provides the expected metadata and timing/audit contracts.
-    # Real studies have residual rows; fail safely rather than guessing empty-input attrs.
-    if remaining.empty: raise ValueError('All source rows manually adjudicated; unsupported empty automatic partition')
+    # The production interval assigner supports empty residual partitions.
     automatic=assigner(remaining,include_pair_records=include_pair_records,**kwargs)
     attrs=dict(automatic.attrs); automatic.attrs={}; parts=[automatic]; manual_audit=[]
     for g,part,anchor in verified:
@@ -75,6 +73,18 @@ def apply_episode_adjudications(units, assigner, path, raw_dir, *, include_pair_
     if len(result)!=len(units) or set(result['row_id_raw'])!=set(units['row_id_raw']) or result['row_id_raw'].duplicated().any(): raise ValueError('Adjudication lost or duplicated source rows')
     if result.groupby('clinical_episode_id')['patient_id'].nunique().gt(1).any(): raise ValueError('Adjudication produced cross-patient episode')
     attrs['merge_decision_audit']=pd.concat([attrs.get('merge_decision_audit',pd.DataFrame()),pd.DataFrame(manual_audit)],ignore_index=True)
-    attrs['performance_metrics']=dict(attrs.get('performance_metrics',{}),manual_groups=len(verified),manual_rows=len(used))
+    # Report remaining records sharing a reviewed anchor interval rather than
+    # silently absorbing them into an explicitly adjudicated group.
+    residual_keys=set(zip(remaining['patient_id'],remaining['interval_normalized'])) if 'interval_normalized' in remaining else set()
+    residual_audit=[]
+    for g,part,anchor in verified:
+        if g['action']=='exclude_from_clinical': continue
+        if 'interval_normalized' not in part: continue
+        for interval in part['interval_normalized'].unique():
+            if (anchor['patient_id'],interval) in residual_keys:
+                residual_audit.append({'patient_id':anchor['patient_id'],'clinical_episode_id':_stable_id('EP_',anchor['patient_id'],part['row_id_raw']),'row_ids':' | '.join(map(str,part['row_id_raw'])),'intervals':str(interval),'merge_rule':'manual_'+g['action'],'merged':False,'reason':'residual records share reviewed interval; kept separate'})
+    if residual_audit:
+        attrs['merge_decision_audit']=pd.concat([attrs['merge_decision_audit'],pd.DataFrame(residual_audit)],ignore_index=True)
+    attrs['performance_metrics']=dict(attrs.get('performance_metrics',{}),manual_groups=len(verified),manual_rows=len(used),manual_residual_interval_warnings=len(residual_audit))
     result.attrs.update(attrs)
     return result
