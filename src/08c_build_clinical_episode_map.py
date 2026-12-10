@@ -26,6 +26,7 @@ import pandas as pd
 from common import (
     ANALYTIC_DIR,
     INTERMEDIATE_DIR,
+    RAW_DIR,
     QC_DIR,
     ExecutionSummary,
     OutputBatch,
@@ -36,6 +37,7 @@ from common import (
     write_output,
 )
 
+from _internal.manual_episode_adjudications import apply_episode_adjudications
 from _internal.s08c_clinical_episode_map.assignment import (
     EpisodeState as EpisodeState,
     RowSignature as RowSignature,
@@ -257,8 +259,10 @@ def _run(args: argparse.Namespace, run_summary: ExecutionSummary, files: OutputB
         logger.info("[08c] PREPARATION DONE | rows=%d | clinical_columns=%d | seconds=%.2f",
                     len(source), len(clinical_columns), metrics["presence_masks_seconds"])
         checkpoint("preparation_complete")
-        assigned_units = assign_episodes(
-            units, include_pair_records=args.qc_mode == "full"
+        assigned_units = apply_episode_adjudications(
+            units, assign_episodes,
+            RAW_DIR / "manual_episode_adjudications.local.json", RAW_DIR,
+            include_pair_records=args.qc_mode == "full",
         )
         logger.info("[08c] SIGNATURES | seconds=%.2f",
                     assigned_units.attrs["performance_metrics"]["metadata_signatures_seconds"])
