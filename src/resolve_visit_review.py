@@ -71,7 +71,19 @@ def resolve(review, registry, originals, existing_corrections, existing_groups):
     for d,rows,targets in actions:
         if d['action']=='correct_date': continue
         total=rows+targets
-        if used.intersection(r['raw_id'] for r in total): raise ValueError('An existing adjudication overlaps a new one; edit the existing local config explicitly')
+        selected_ids={r['raw_id'] for r in total}
+        overlap=used.intersection(selected_ids)
+        if overlap:
+            if d.get('replace_existing') is not True or d['action']!='merge':
+                raise ValueError('An existing adjudication overlaps a new one; explicitly replace complete groups')
+            touched=[g for g in groups if selected_ids.intersection(r['raw_id'] for r in g['rows'])]
+            for g in touched:
+                if g['action']=='exclude_from_clinical' or not {r['raw_id'] for r in g['rows']}.issubset(selected_ids):
+                    raise ValueError('Cannot replace protected exclusion or partial active group')
+            groups=[g for g in groups if g not in touched]
+            used.difference_update(overlap)
+        elif d.get('replace_existing'):
+            raise ValueError('Replacement requested but no active group overlaps')
         used.update(r['raw_id'] for r in total)
         anchor=next((r['raw_id'] for r in total if r['record']==d['anchor_row']),None)
         # Exclusions are kept as individual nonclinical records to avoid artificial multi-date visits.

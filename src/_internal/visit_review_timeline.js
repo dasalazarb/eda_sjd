@@ -50,7 +50,7 @@ function quickSave(action,ids,anchor=null,date=null){
  try{
   if(action==='merge'&&rows.length<2)throw Error('Select at least two records to group.');
   if(action==='correct_date'&&rows.length!==1)throw Error('Select exactly one record to correct its date.');
-  const proposed=decisions.concat(d);
+  const proposed=decisions.concat(scoreReplacement(d));
   validateDecisions(proposed);
   decisions=proposed;
   resetEditor();$('quickReason').value='';$('quickDate').value='';
@@ -116,14 +116,14 @@ function drawTimeline(){
  for(const pos of positions.values()){
   const {e,v}=pos,xx=pos.x,yy=pos.y,marked=sourceRows.has(e.id),g=node('g',{transform:'translate('+xx+' '+yy+')',tabindex:0,role:'button','aria-label':recordLabel(e),style:'cursor:grab'});
   g.append(node('circle',{r:14,fill:'transparent',stroke:marked?'#2563eb':v.group?'#15803d':'transparent','stroke-width':2.5}));
-  const color=v.excluded?'#94a3b8':v.group?'#15803d':ccolor(e);
+  const color=v.excluded||e.active_group?.action==='exclude_from_clinical'?'#94a3b8':v.group?'#15803d':ccolor(e);
   let mark;
-  if(v.excluded){mark=node('path',{d:'M-6 -6L6 6M6 -6L-6 6',stroke:color,'stroke-width':3,fill:'none'})}
+  if(v.excluded||e.active_group?.action==='exclude_from_clinical'){mark=node('path',{d:'M-6 -6L6 6M6 -6L-6 6',stroke:color,'stroke-width':3,fill:'none'})}
   else if(e.kind==='Optional')mark=node('path',{d:'M0 -7L7 0L0 7L-7 0Z',fill:color,stroke:'#334155'});
   else if(e.kind==='15D')mark=node('path',{d:'M0 -8L8 6L-8 6Z',fill:color,stroke:'#334155'});
   else if(e.kind==='CCGO')mark=node('rect',{x:-6,y:-6,width:12,height:12,fill:color,stroke:'#334155'});
   else mark=node('circle',{r:7,fill:color,stroke:'#334155'});
-  g.append(mark);g.append(node('text',{x:15,y:4,'font-size':10,fill:v.excluded?'#64748b':'#334155','pointer-events':'none'},e.id));
+  g.append(mark);if(e.scores){const evidence=[e.scores[0]!==null||e.scores[1]!==null,e.scores.slice(2).some(v=>v!==null)];evidence.forEach((yes,i)=>{if(yes)g.append(node('rect',{x:-8+i*9,y:10,width:7,height:5,rx:1,fill:i?'#b45309':'#2563eb','pointer-events':'none'}))})}g.append(node('text',{x:15,y:4,'font-size':10,fill:v.excluded?'#64748b':'#334155','pointer-events':'none'},e.id));
   g.append(node('title',{},recordLabel(e)+' | Original date: '+(e.date||'Undated')+' | Proposed date: '+v.day+(v.group?' | Group anchor: '+v.group:'')+(v.excluded?' | Excluded from clinical analysis':'')+' | Forms: '+Object.entries(e.groups).map(([k,n])=>k+' ('+n+')').join(', ')));
   markerLayer.append(g);
   g.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();selectTimelineRecord(e.id)}});

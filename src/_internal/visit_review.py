@@ -68,9 +68,11 @@ def validate_export(review, registry):
     out=[]; membership=set(); dates=set()
     for i,d in enumerate(review['decisions'],1):
         try:
-            if not isinstance(d,dict) or set(d) != {'patient','patient_id','action','rows','target_rows','anchor_row','correct_date','reason','clinical'}:
+            if not isinstance(d,dict) or set(d)-{'replace_existing'} != {'patient','patient_id','action','rows','target_rows','anchor_row','correct_date','reason','clinical'}:
                 raise ValueError('Unexpected decision fields')
             a=d['action']; p=d['patient']; rr=d['rows']; tt=d['target_rows']; anchor=d['anchor_row']
+            if 'replace_existing' in d and (d['replace_existing'] is not True or a!='merge'):
+                raise ValueError('Only explicit merges may replace complete active groups')
             if a not in ACTIONS or not isinstance(d['reason'],str) or not d['reason'].strip() or len(d['reason'])>1000:
                 raise ValueError('Action and reason required')
             if not isinstance(rr,list) or not rr or not isinstance(tt,list) or any(not isinstance(x,str) for x in rr+tt) or len(set(rr+tt))!=len(rr+tt):
