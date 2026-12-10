@@ -17,7 +17,7 @@ def fixtures():
 
 
 def action(a,rows,targets=None,anchor=None,day=None,clinical=None):
-    return dict(patient='P001',action=a,rows=rows,target_rows=targets or [],anchor_row=anchor,correct_date=day,reason='synthetic review',clinical=clinical)
+    return dict(patient='P001',patient_id='X',action=a,rows=rows,target_rows=targets or [],anchor_row=anchor,correct_date=day,reason='synthetic review',clinical=clinical)
 
 
 def test_date_then_merge_uses_original_interval_and_row_identity():
@@ -76,3 +76,14 @@ def test_manual_groups_are_removed_before_automatic_assignment(tmp_path,monkeypa
     pd.testing.assert_series_equal(result.set_index('row_id_raw').collection_date.sort_index(),units.set_index('row_id_raw').collection_date.sort_index())
     changed=units.copy();changed.loc[0,'collection_date']=pd.Timestamp('2021-01-01')
     with pytest.raises(ValueError,match='Invalid adjudicated group'):apply_episode_adjudications(changed,assigner,plan,tmp_path)
+
+
+def test_exported_real_patient_identity_is_required():
+    reg,_,review=fixtures()
+    decision=action('exclude_from_clinical',['R001'],clinical=False)
+    review['decisions']=[decision]
+    assert validate_export(review,reg)[0][1][0]['patient_id']=='X'
+    decision['patient_id']='different'
+    with pytest.raises(ValueError): validate_export(review,reg)
+    del decision['patient_id']
+    with pytest.raises(ValueError): validate_export(review,reg)

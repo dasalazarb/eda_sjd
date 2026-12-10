@@ -1,10 +1,10 @@
 # Local visit review and adjudication
 
-Run `src/visualize_visit_configuration.py` in the EDA Python environment without arguments. It reads the current canonical visits, episode map, manifest and longitudinal roster, creates a private offline HTML in `outputs/reports/visualize_visit_configuration/`, and writes the local alias crosswalk and registry under `data_raw/visit_review_private/`. Alias labels are snapshot-specific and are not source identifiers. No existing decisions are prefilled. The report and registry contain sensitive information: keep them local and out of Git.
+Run `src/visualize_visit_configuration.py` in the EDA Python environment without arguments. It reads the current canonical visits, episode map, manifest and longitudinal roster, creates a private offline HTML in `outputs/reports/visualize_visit_configuration/`, and writes the local alias crosswalk and registry under `data_raw/visit_review_private/`. The HTML displays the real canonical `patient_id`. Internal patient and row aliases are snapshot-specific. Exported decisions include the real `patient_id`, which the resolver checks against the private registry before using original workbook identifiers. Reports and exports therefore contain real patient identifiers. No existing decisions are prefilled. The report and registry contain sensitive information: keep them local and out of Git.
 
 Select source rows, target rows (for a merge), the actual anchor row, clinical status and a justification. Exclusion preserves rows as nonclinical episodes. A date correction is a separate action; it changes the source date only through the existing ingest correction mechanism. Select all rows that should form a manual episode. Export `visit_review.local.json` from the HTML and place it in `data_raw/`. The JSON can be reimported into the same snapshot. Export before closing the page.
 
-Run `src/resolve_visit_review.py` without arguments. It verifies input hashes, original workbook identity, exact selectors, overlaps and existing corrections, and writes private candidate files:
+Run `src/resolve_visit_review.py` without arguments. It verifies input hashes, exported real patient IDs, original workbook identity, exact selectors, overlaps and existing corrections, and writes private candidate files:
 
 - `outputs/qc/resolve_visit_review/manual_corrections.local.json`
 - `outputs/qc/resolve_visit_review/manual_episode_adjudications.local.json`

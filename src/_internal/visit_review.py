@@ -60,7 +60,7 @@ def iso_day(value):
 
 
 def validate_export(review, registry):
-    """Return validated action rows. No original identifiers are accepted from browser."""
+    """Return validated action rows. Verify the exported real patient ID against the trusted local registry."""
     if set(review) != {'schema','snapshot','decisions'} or review['schema'] != SCHEMA or review['snapshot'] != registry['snapshot']:
         raise ValueError('Review does not match local registry snapshot')
     if not isinstance(review['decisions'], list): raise ValueError('Invalid decision list')
@@ -68,7 +68,7 @@ def validate_export(review, registry):
     out=[]; membership=set(); dates=set()
     for i,d in enumerate(review['decisions'],1):
         try:
-            if not isinstance(d,dict) or set(d) != {'patient','action','rows','target_rows','anchor_row','correct_date','reason','clinical'}:
+            if not isinstance(d,dict) or set(d) != {'patient','patient_id','action','rows','target_rows','anchor_row','correct_date','reason','clinical'}:
                 raise ValueError('Unexpected decision fields')
             a=d['action']; p=d['patient']; rr=d['rows']; tt=d['target_rows']; anchor=d['anchor_row']
             if a not in ACTIONS or not isinstance(d['reason'],str) or not d['reason'].strip() or len(d['reason'])>1000:
@@ -76,7 +76,8 @@ def validate_export(review, registry):
             if not isinstance(rr,list) or not rr or not isinstance(tt,list) or any(not isinstance(x,str) for x in rr+tt) or len(set(rr+tt))!=len(rr+tt):
                 raise ValueError('Select unique explicit source and target rows')
             rows=[by_key[(p,r)] for r in rr]; targets=[by_key[(p,r)] for r in tt]
-            if len({x['patient_id'] for x in rows+targets}) != 1: raise ValueError('Cross-patient decision')
+            if not isinstance(d['patient_id'], str) or not d['patient_id'] or any(x['patient_id'] != d['patient_id'] for x in rows+targets):
+                raise ValueError('Patient identifier mismatch')
             if a=='correct_date':
                 if tt or anchor is not None or d['clinical'] is not None: raise ValueError('Date correction must not change membership')
                 iso_day(d['correct_date'])
