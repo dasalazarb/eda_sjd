@@ -10,7 +10,7 @@ from resolve_visit_review import resolve
 
 def fixtures():
     rows=[dict(patient='P001',record=f'R{i:03d}',patient_id='X',raw_id=f'15D_{i:07d}',source_protocol='15D',source_file='synthetic.xlsx',original_patient='X',interval=f'15D Optional Evaluation {i}',date=f'2020-01-0{i}',episode='E001') for i in (1,2,3)]
-    registry=dict(schema=1,snapshot='synthetic',rows=rows)
+    registry=dict(schema=1,snapshot='synthetic',rows=rows,hashes={'workbook:synthetic.xlsx':'a'*64})
     original=pd.DataFrame([{'row_id_raw':r['raw_id'],'source_protocol':'15D','source_file':'synthetic.xlsx','ids__patient_record_number':'X','ids__interval_name':'Original interval','ids__visit_date':r['date']} for r in rows])
     review=dict(schema=1,snapshot='synthetic',decisions=[])
     return registry,original,review
@@ -36,9 +36,19 @@ def test_stale_export_and_overlap_rejected():
     with pytest.raises(ValueError):validate_export(r,reg)
 
 
-def test_ambiguous_date_selector_cannot_modify_unselected_row():
+def test_ambiguous_date_selector_targets_only_selected_row():
+    from _internal.manual_corrections import apply_manual_corrections
     reg,original,r=fixtures();original.loc[1,'ids__visit_date']='2020-01-01';r['decisions']=[action('correct_date',['R001'],day='2020-02-01')]
-    with pytest.raises(ValueError,match='unselected'):resolve(r,reg,[original],[],[])
+    corrections,_,n=resolve(r,reg,[original],[],[])
+    assert n==1 and corrections[0]['row_id_raw']=='15D_0000001'
+    assert corrections[0]['source_file']=='synthetic.xlsx'
+    empty=original.iloc[:0].copy()
+    _,updated,audit=apply_manual_corrections(empty,original,corrections,workbook_hashes={'synthetic.xlsx':'a'*64})
+    assert updated['ids__visit_date'].tolist()==['2020-02-01','2020-01-01','2020-01-03']
+    assert audit.row_id_raw.tolist()==['15D_0000001']
+    assert original.loc[0,'ids__visit_date']=='2020-01-01'
+    with pytest.raises(ValueError,match='workbook hash mismatch'):
+        apply_manual_corrections(empty,original,corrections,workbook_hashes={'synthetic.xlsx':'b'*64})
 
 
 def test_exclusion_preserves_each_row_as_separate_nonclinical_group():

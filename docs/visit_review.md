@@ -9,7 +9,7 @@ Run `src/resolve_visit_review.py` without arguments. It verifies input hashes, e
 - `outputs/qc/resolve_visit_review/manual_corrections.local.json`
 - `outputs/qc/resolve_visit_review/manual_episode_adjudications.local.json`
 
-Review both locally before activation. Existing corrections are preserved, and ambiguous selectors are rejected. The resolver reads the original standardized workbook rows before 15D chronological relabeling. It does not publish canonical datasets or activate the candidates. If data or active local configuration changes, regenerate the explorer and review again. If correcting a source date separately by hand, do it before generating the review snapshot, or make the correction in the HTML alongside the adjudications.
+Review both locally before activation. Existing corrections are preserved. HTML date decisions target exact original row IDs, original patient/interval/date selectors, source filenames and workbook SHA-256 hashes. Other rows sharing the same patient, interval and date are not implicitly edited. Legacy corrections retain their existing behavior. Changed source workbooks invalidate exact-row corrections. The resolver reads the original standardized workbook rows before 15D chronological relabeling. It does not publish canonical datasets or activate the candidates. If data or active local configuration changes, regenerate the explorer and review again. If correcting a source date separately by hand, do it before generating the review snapshot, or make the correction in the HTML alongside the adjudications.
 
 Activate the reviewed candidates together:
 

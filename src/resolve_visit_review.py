@@ -43,23 +43,23 @@ def resolve(review, registry, originals, existing_corrections, existing_groups):
         if d['action']=='correct_date':
             for row in rows:
                 date_targets[row['raw_id']]=d['correct_date']; date_reasons[row['raw_id']]=d['reason']
-    by_selector={}
-    for key,r in lookup.items():
-        stamp=pd.to_datetime(r[KEYS[2]],errors='coerce')
-        if pd.notna(stamp):
-            selector=(str(r[KEYS[0]]),str(r[KEYS[1]]),stamp.strftime('%Y-%m-%d'))
-            by_selector.setdefault(selector,[]).append(key)
+    # The reviewed raw row is already uniquely verified against the source workbook.
+    # A patient/interval/day tuple alone may match several rows, including rows
+    # not shown in the deduplicated explorer. Never broaden the user's selection.
     additions=[]
-    for selector, keys in by_selector.items():
-        chosen=[k for k in keys if k in date_targets]
-        if not chosen: continue
-        if len(chosen)!=len(keys) or len({date_targets[k] for k in chosen})!=1:
-            raise ValueError('Date selector matches unselected rows or incompatible dates; review original workbook selection')
-        entry=dict(zip(KEYS,selector)); entry.update(variable_to_fix=KEYS[2],correct_value=date_targets[chosen[0]],reason='; '.join(dict.fromkeys(date_reasons[k] for k in chosen)))
-        if len(keys)>1: entry['apply_to_all_matches']=True
+    for key, corrected_date in date_targets.items():
+        r=lookup[key]
+        stamp=pd.to_datetime(r[KEYS[2]],errors='coerce')
+        if pd.isna(stamp):
+            raise ValueError('Selected row lacks an original dated selector')
+        source_file=str(r.source_file)
+        source_hash=registry.get('hashes',{}).get('workbook:'+source_file)
+        if not source_hash:
+            raise ValueError('Selected row lacks a verified original workbook hash')
+        entry=dict(zip(KEYS,(str(r[KEYS[0]]),str(r[KEYS[1]]),stamp.strftime('%Y-%m-%d'))))
+        entry.update(row_id_raw=key,source_file=source_file,source_sha256=source_hash,
+                     variable_to_fix=KEYS[2],correct_value=corrected_date,reason=date_reasons[key])
         additions.append(entry)
-    if sum(len(keys) for keys in by_selector.values() if any(k in date_targets for k in keys))!=len(date_targets):
-        raise ValueError('Some date corrections lack original dated selectors')
     combined=list(existing_corrections)+additions
     # Adjudications reference immutable source row identity. Expected date is the
     # corrected collection date; generated interval labels are intentionally not selectors.
@@ -115,7 +115,7 @@ def main():
             raise ValueError('Existing adjudications refer to another workbook snapshot')
         corrections,groups,added=resolve(review,registry,originals,old,old_plan['groups'])
         # Validate every correction through the exact existing ingest implementation.
-        _,_,audit=apply_manual_corrections(*originals,corrections)
+        _,_,audit=apply_manual_corrections(*originals,corrections,workbook_hashes=raw_hashes)
         monitor.counts.update(records=len(registry['rows']),patients=len({r['patient'] for r in registry['rows']}))
         out.mkdir(parents=True,exist_ok=True,mode=0o700)
         if out.is_symlink(): raise ValueError('Private QC directory must not be a symlink')

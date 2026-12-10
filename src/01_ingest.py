@@ -28,6 +28,7 @@ from common import (
     write_eda_sheets_xlsx,
 )
 from _internal.manual_corrections import apply_manual_corrections, load_corrections
+from _internal.visit_review import sha256
 
 
 def relabel_15d_optional_evaluations(df: pd.DataFrame, logger) -> pd.DataFrame:
@@ -156,7 +157,14 @@ def _run(summary: ExecutionSummary) -> None:
     df11, input11_baseline = ingest_one(f11, "11D", logger)
     df15, input15_baseline = ingest_one(f15, "15D", logger)
     corrections = load_corrections(RAW_DIR / "manual_corrections.local.json")
-    df11, df15, audit = apply_manual_corrections(df11, df15, corrections)
+    # Row IDs are positional within the original workbooks. Refuse to reuse
+    # exact-row corrections after those workbooks have changed.
+    workbook_hashes = ({p.name: sha256(p) for p in (f11, f15)}
+                       if any(isinstance(c, dict) and "row_id_raw" in c for c in corrections)
+                       else None)
+    df11, df15, audit = apply_manual_corrections(
+        df11, df15, corrections, workbook_hashes=workbook_hashes
+    )
     # Derive time fields from the corrected source, then apply the existing interval rule.
     df11 = parse_datetime_columns(df11)
     df15 = parse_datetime_columns(df15)

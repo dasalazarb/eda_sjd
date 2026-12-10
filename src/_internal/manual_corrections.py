@@ -11,6 +11,7 @@ from pandas.api import types as dt
 
 KEYS = ("ids__patient_record_number", "ids__interval_name", "ids__visit_date")
 FIELDS = set(KEYS) | {"variable_to_fix", "correct_value"}
+EXACT_ROW_FIELDS = {"row_id_raw", "source_file", "source_sha256"}
 AUDIT_COLUMNS = ["correction_number", *KEYS, "source_protocol", "source_file", "row_id_raw",
                  "variable_to_fix", "before_json", "after_json", "reason", "status"]
 
@@ -88,7 +89,7 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, default=str, allow_nan=False)
 
 
-def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections: list):
+def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections: list, *, workbook_hashes=None):
     """Resolve all edits against the unmodified input; never mutate caller frames."""
     if not corrections:
         return df11, df15, pd.DataFrame(columns=AUDIT_COLUMNS)
@@ -106,7 +107,7 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
     for n, item in enumerate(corrections, 1):
         date_position = None
         try:
-            if not isinstance(item, dict) or not FIELDS <= set(item) or set(item) - FIELDS - {"reason", "apply_to_all_matches"}:
+            if not isinstance(item, dict) or not FIELDS <= set(item) or set(item) - FIELDS - {"reason", "apply_to_all_matches"} - EXACT_ROW_FIELDS:
                 raise CorrectionValidationError("Missing or unexpected fields")
             patient, interval, visit = (item[key] for key in KEYS)
             if not isinstance(patient, str) or not patient or not isinstance(interval, str) or not interval:
@@ -126,11 +127,27 @@ def apply_manual_corrections(df11: pd.DataFrame, df15: pd.DataFrame, corrections
             apply_all = item.get("apply_to_all_matches", False)
             if type(apply_all) is not bool:
                 raise CorrectionValidationError("apply_to_all_matches must be a JSON boolean")
+            exact = bool(EXACT_ROW_FIELDS & set(item))
+            if exact:
+                if not EXACT_ROW_FIELDS <= set(item) or any(not isinstance(item[k], str) or not item[k] for k in EXACT_ROW_FIELDS):
+                    raise CorrectionValidationError("Exact row selector requires row ID, source file and workbook hash")
+                if len(dates) != 1 or apply_all:
+                    raise CorrectionValidationError("Exact row selector requires one date and no apply_to_all_matches")
+                if workbook_hashes is None or workbook_hashes.get(item["source_file"]) != item["source_sha256"]:
+                    raise CorrectionValidationError("Exact row selector workbook hash mismatch; regenerate review")
+                if any(not {"row_id_raw", "source_file"} <= set(frame.columns) for frame in frames):
+                    raise CorrectionValidationError("Exact row selector source metadata missing")
             if not isinstance(reason, str) or not isinstance(name, str) or "__" not in name or name == KEYS[0]:
                 raise CorrectionValidationError("Expected an existing source field; patient identity is protected")
             for date_position, visit in enumerate(dates, 1):
                 matches = [(i, idx) for i, (p, v, d) in enumerate(selectors)
                            for idx in p.index[(p.eq(patient) & v.eq(interval) & d.eq(visit)).fillna(False)]]
+                if exact:
+                    matches = [(i, idx) for i, idx in matches
+                               if str(frames[i].at[idx, "row_id_raw"]) == item["row_id_raw"]
+                               and str(frames[i].at[idx, "source_file"]) == item["source_file"]]
+                    if len(matches) != 1:
+                        raise CorrectionValidationError("Exact row selector must match one original source row")
                 if not matches or (len(matches) > 1 and not apply_all):
                     patient_counts = [int(p.eq(patient).fillna(False).sum()) for p, v, d in selectors]
                     interval_counts = [int((p.eq(patient) & v.eq(interval)).fillna(False).sum())
