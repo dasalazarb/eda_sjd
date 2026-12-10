@@ -40,10 +40,11 @@ def test_interval_grouping_ignores_temporal_distance_and_preserves_rows():
     by = assigned.set_index("row_id_raw")
     assert by.loc["r1","clinical_episode_id"] == by.loc["r2","clinical_episode_id"]
     assert by.loc["r1","representative_date"] == pd.Timestamp("2015-01-01")
-    assert by.loc["r3","clinical_episode_id"] != by.loc["r4","clinical_episode_id"]
+    assert by.loc["r3","clinical_episode_id"] == by.loc["r4","clinical_episode_id"]
+    assert by.loc["r4","optional_adjudication"] == "attached_to_natural_15d"
     assert by.loc["r5","clinical_episode_id"] == by.loc["r6","clinical_episode_id"]
     assert bool(by.loc["r5","clinical_visit"])
-    assert not bool(by.loc["r4","clinical_visit"])
+    assert bool(by.loc["r4","clinical_visit"])
     assert by.loc["r1","clinical_episode_id"] != by.loc["r7","clinical_episode_id"]
     assert by.loc["r8","clinical_episode_id"] != by.loc["r9","clinical_episode_id"]
     manifest = build_manifest(assigned)
@@ -87,3 +88,21 @@ def test_manual_exclusion_merge_and_independent_groups_take_priority(tmp_path):
     only = units.loc[units.row_id_raw.isin(["r1","r2"])]
     all_manual = apply([group("merge", ["r1","r2"], "r2", True)], only)
     assert len(all_manual) == 2 and all_manual.clinical_episode_id.nunique() == 1
+
+
+def test_15d_labels_share_natural_history_without_date_limit():
+    _, units = fixture()
+    part = units.loc[units.row_id_raw.isin(["r3","r4"])].copy()
+    extra = part.loc[part.row_id_raw.eq("r4")].copy()
+    extra["row_id_raw"] = "r10"
+    extra["interval_name"] = "15D Optional Evaluation 2"
+    extra["interval_normalized"] = "15d optional evaluation 2"
+    extra["collection_date"] = pd.Timestamp("2010-01-01")
+    assigned = assign_by_interval(pd.concat([part,extra],ignore_index=True))
+    assert assigned.clinical_episode_id.nunique() == 1
+    assert assigned.representative_date.eq(pd.Timestamp("2018-01-02")).all()
+    assert assigned.clinical_visit.all()
+    assert assigned.optional_adjudication.eq("attached_to_natural_15d").sum() == 2
+    only = assign_by_interval(extra)
+    assert only.representative_interval.eq("Natural History Protocol 478 Interval").all()
+    assert only.clinical_visit.all()

@@ -12,7 +12,13 @@ from time import perf_counter
 import pandas as pd
 
 from .assignment import _clinical_evidence, _documented_independent, _date_stats
-from .preparation import _display, _is_optional, _stable_id
+from .config import NATURAL_HISTORY
+from .preparation import _display, _is_15d_optional, _is_optional, _stable_id
+
+
+def interval_group_key(interval: str) -> str:
+    """15D labels are source annotations within Natural History."""
+    return NATURAL_HISTORY if _is_15d_optional(interval) else interval
 
 
 def assign_by_interval(atomic_units: pd.DataFrame, include_pair_records: bool = True) -> pd.DataFrame:
@@ -35,8 +41,9 @@ def assign_by_interval(atomic_units: pd.DataFrame, include_pair_records: bool = 
         result[column] = value
     groups = []
     named = result["interval_normalized"].fillna("").ne("")
+    keys = result.loc[named, "interval_normalized"].map(interval_group_key)
     for (_, interval), rows in result.loc[named].groupby(
-        ["patient_id", "interval_normalized"], sort=False
+        [result.loc[named, "patient_id"], keys], sort=False
     ):
         groups.append((interval, rows))
     # Missing labels do not establish shared interval identity.
@@ -44,7 +51,19 @@ def assign_by_interval(atomic_units: pd.DataFrame, include_pair_records: bool = 
     audits = []
     for interval, rows in groups:
         ordered = rows.sort_values(["collection_date", "row_id_raw"], na_position="last")
-        anchor = ordered.iloc[0]
+        natural_rows = ordered.loc[ordered["interval_normalized"].eq(NATURAL_HISTORY)]
+        fifteen = ordered["interval_normalized"].map(_is_15d_optional)
+        reintegrated = interval == NATURAL_HISTORY and fifteen.any()
+        # Prefer the original Natural History anchor; only use 15D when absent.
+        anchor_pool = natural_rows if reintegrated and not natural_rows.empty else ordered
+        dated_pool = anchor_pool.loc[anchor_pool["collection_date"].notna()]
+        anchor = (dated_pool if not dated_pool.empty else anchor_pool).iloc[0]
+        if reintegrated and pd.isna(anchor["collection_date"]):
+            dated_all = ordered.loc[ordered["collection_date"].notna()]
+            if not dated_all.empty:
+                anchor = dated_all.iloc[0]
+        if reintegrated:
+            ordered = pd.concat([ordered.loc[[anchor.name]], ordered.drop(index=anchor.name)])
         indices = ordered.index
         dates = _date_stats(ordered)
         dated = pd.notna(dates["start"])
@@ -66,8 +85,8 @@ def assign_by_interval(atomic_units: pd.DataFrame, include_pair_records: bool = 
                   "partial Optional evidence" if optional and not clinical else
                   "nonclinical CCGO interval" if not clinical else "")
         result.loc[indices, "clinical_episode_id"] = eid
-        result.loc[indices, "representative_interval"] = anchor["interval_name"]
-        result.loc[indices, "representative_date"] = dates["start"]
+        result.loc[indices, "representative_interval"] = (natural_rows.iloc[0]["interval_name"] if reintegrated and not natural_rows.empty else "Natural History Protocol 478 Interval" if reintegrated else anchor["interval_name"])
+        result.loc[indices, "representative_date"] = anchor["collection_date"]
         result.loc[indices, "episode_precedence"] = range(len(indices))
         result.loc[indices, "assignment_rule"] = rule
         result.loc[indices, "merge_rule"] = rule
@@ -76,6 +95,13 @@ def assign_by_interval(atomic_units: pd.DataFrame, include_pair_records: bool = 
         result.loc[indices, "visit_type"] = visit_type
         result.loc[indices, "manual_review_required"] = bool(reason)
         result.loc[indices, "manual_review_reason"] = reason
+        if reintegrated:
+            attached = ordered.index[fifteen.reindex(ordered.index)]
+            result.loc[attached, "optional_adjudication"] = "attached_to_natural_15d"
+            result.loc[indices, "assignment_rule"] = "natural_history_15d_equivalence"
+            result.loc[indices, "merge_rule"] = "natural_history_15d_equivalence"
+            result.loc[indices, "merge_stage"] = "15d_reintegration"
+            rule = "natural_history_15d_equivalence"
         if optional:
             result.loc[indices, "optional_adjudication"] = (
                 "independent_clinical" if clinical else "partial_unattached"
@@ -86,7 +112,7 @@ def assign_by_interval(atomic_units: pd.DataFrame, include_pair_records: bool = 
                 "row_ids": _display(ordered["row_id_raw"]),
                 "intervals": _display(ordered["interval_name"]), "merge_rule": rule,
                 "merged": True, "episode_span_days": dates["span"],
-                "reason": "same patient and normalized interval; no temporal constraint",
+                "reason": "15D annotations belong to Natural History; no temporal constraint" if reintegrated else "same patient and normalized interval; no temporal constraint",
             })
     result = result.sort_values(["patient_id", "row_id_raw"])
     result.attrs.update({
@@ -100,10 +126,10 @@ def assign_by_interval(atomic_units: pd.DataFrame, include_pair_records: bool = 
         "optional_adjudication": pd.DataFrame(),
         "unresolved_assignments": pd.DataFrame(),
         "performance_metrics": {
-            "assignment_policy": "manual_then_normalized_interval",
+            "assignment_policy": "manual_then_normalized_interval_with_15d_natural_equivalence",
             "metadata_signatures_seconds": 0.0,
             "episode_assignment_seconds": perf_counter() - started,
-            "n_candidates_total": 0, "n_merges_total": len(audits),
+            "n_candidates_total": 0, "n_merges_total": len(result)-result["clinical_episode_id"].nunique(),
         },
     })
     return result
