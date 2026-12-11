@@ -217,7 +217,7 @@ def resolve_lab_dates(raw: pd.DataFrame) -> pd.DataFrame:
 
 
 def normalize_lab_records(
-    raw: pd.DataFrame, source_file: str = "", source_protocol: str = ""
+    raw: pd.DataFrame, source_file: str = "", source_protocol: str = "", *, allow_empty: bool = False,
 ) -> pd.DataFrame:
     """Normalize a BTRIS Lab extract without discarding raw observations."""
     out = pd.DataFrame(index=raw.index)
@@ -230,7 +230,10 @@ def normalize_lab_records(
     missing = [
         name
         for name in ("patient_id", "order_name")
-        if out[name].isna().all()
+        if (
+            _resolve(raw.columns, COLUMN_ALIASES[name]) is None
+            or (out[name].isna().all() and not (allow_empty and raw.empty))
+        )
     ]
     if _resolve(raw.columns, COLUMN_ALIASES["lab_date"]) is None:
         missing.append("lab_date")

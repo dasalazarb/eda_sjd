@@ -99,19 +99,29 @@ class LabConfig:
     report_dir: Path
 
 
-def _read_lab_files(root: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def _read_lab_files(
+    root: Path, *, published_root: Path | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     frames = []
     schema_frames = []
     resolution_frames = []
-    for path in sorted(root.rglob("Lab*.csv")):
+    paths = root.rglob("Lab*.csv") if published_root is None else (
+        path for path in root.rglob("*.csv") if path.name.lower().startswith("lab")
+    )
+    for path in sorted(paths):
         protocol = next(
             (part.upper() for part in path.parts if part.upper() in {"11D", "15D"}), ""
         )
-        raw = pd.read_csv(path, low_memory=False)
-        source_file = str(path)
+        dtype = None
+        if published_root is not None:
+            columns = pd.read_csv(path, nrows=0).columns
+            mrn = _resolve(columns, ["MRN", "Patient Record Number", "patient_id"])
+            dtype = {mrn: "string"} if mrn is not None else None
+        raw = pd.read_csv(path, low_memory=False, dtype=dtype)
+        source_file = str(published_root / path.relative_to(root) if published_root is not None else path)
         schema_frames.append(build_source_schema_qc(raw, source_file))
         resolution_frames.append(build_field_resolution_qc(raw, source_file))
-        frames.append(normalize_lab_records(raw, source_file, protocol))
+        frames.append(normalize_lab_records(raw, source_file, protocol, allow_empty=published_root is not None))
     if not frames:
         raise FileNotFoundError(f"No filtered Lab*.csv files found below {root}")
     return (
@@ -157,7 +167,10 @@ def main() -> None:
         _run(config, summary)
 
 
-def _run(config: LabConfig, run_summary: ExecutionSummary) -> None:
+def _run(
+    config: LabConfig, run_summary: ExecutionSummary, *,
+    ehr_to_patient: dict[str, str] | None = None, published_btris_root: Path | None = None,
+) -> None:
     logger = run_summary.logger
     timings = {}
 
@@ -175,8 +188,14 @@ def _run(config: LabConfig, run_summary: ExecutionSummary) -> None:
     reference = timed("reference", load_reference, config.reference_path)
     spine = timed("clinical spine", pd.read_parquet, config.spine_path)
     labs_input, schema_qc, field_resolution_qc = timed(
-        "lab reading and normalization", _read_lab_files, config.btris_root
+        "lab reading and normalization",
+        lambda: _read_lab_files(config.btris_root, published_root=published_btris_root),
     )
+    if ehr_to_patient is not None:
+        patient = labs_input["patient_id"].map(ehr_to_patient).astype("string")
+        if patient.isna().any():
+            raise ValueError("A filtered laboratory record has no authorized comparator linkage")
+        labs_input["patient_id"] = patient
     annotated = timed("semantic annotation", annotate_expected_pairs, labs_input, reference)
     labs, ambiguous = timed("strict temporal matching", attach_clinical_context, annotated, spine)
     labs = timed("optional temporal recovery", recover_optional_episode_labs, labs, spine)

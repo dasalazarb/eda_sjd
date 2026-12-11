@@ -230,11 +230,17 @@ def _filter_single_csv(
     file_path: Path,
     patient_ids: set[str],
     allowed_orders: set[str],
+    *, preserve_mrn_text: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, object], Counter[str]]:
     """Filter one BTRIS CSV and return file metrics and retained rows per MRN."""
-    df = pd.read_csv(file_path)
     try:
-        mrn_col = _resolve_column_name(df.columns, "MRN")
+        columns = pd.read_csv(file_path, nrows=0).columns if preserve_mrn_text else None
+        if columns is not None:
+            mrn_col = _resolve_column_name(columns, "MRN")
+            df = pd.read_csv(file_path, dtype={mrn_col: "string"})
+        else:
+            df = pd.read_csv(file_path)
+            mrn_col = _resolve_column_name(df.columns, "MRN")
     except KeyError as exc:
         raise KeyError(f"El archivo {file_path} no contiene la columna MRN.") from exc
 

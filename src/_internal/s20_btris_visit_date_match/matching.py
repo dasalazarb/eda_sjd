@@ -158,9 +158,12 @@ def attach_clinical_context(
                 "order_name": order_name, "cluster_name": cluster_name, **evidence,
             })
     match_date.cache_clear()
-    return pd.concat(
-        [out.reset_index(drop=True), pd.DataFrame(matches)], axis=1
-    ), pd.DataFrame(ambiguous_rows)
+    columns = [
+        "matched_clinical_episode_id", "matched_clinical_anchor_date",
+        "days_from_clinical_anchor", "episode_match_method", "episode_match_ambiguous",
+    ]
+    matches_frame = pd.DataFrame(matches, columns=columns)
+    return pd.concat([out.reset_index(drop=True), matches_frame], axis=1), pd.DataFrame(ambiguous_rows)
 
 
 def recover_optional_episode_labs(labs: pd.DataFrame, spine: pd.DataFrame,

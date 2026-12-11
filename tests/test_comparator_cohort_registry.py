@@ -169,6 +169,7 @@ def test_validation_failures_keep_previous_products(tmp_path: Path, bad_input: s
     previous = {
         path: path.read_bytes()
         for path in [*eda.glob(f"data_intermediate/{STEM}/*"), *eda.glob(f"outputs/*/{STEM}/*")]
+        if path.name != "execution.log"
     }
     if bad_input == "roster_mismatch":
         (obj1 / "data/raw/list_ids_longitudinal.csv").write_text("patient_id\nno-match\n")

@@ -109,20 +109,15 @@ def build_semantic_mapping_qc(labs: pd.DataFrame) -> pd.DataFrame:
 
 def build_semantic_status_summary(labs: pd.DataFrame) -> pd.DataFrame:
     """Summarize observed pairs, rows, and patients by semantic intent."""
-    pair_columns = ["order_name_canonical", "cluster_name_canonical"]
+    status = "semantic_mapping_status"
+    pairs = (
+        labs[[status, "order_name_canonical", "cluster_name_canonical"]].drop_duplicates()
+        .groupby(status, dropna=False).size().rename("n_pairs")
+    )
     return (
-        labs.groupby("semantic_mapping_status", dropna=False)
-        .agg(
-            n_pairs=(pair_columns[0], lambda values: 0),
-            n_rows=("patient_id", "size"),
-            n_patients=("patient_id", "nunique"),
-        )
-        .drop(columns="n_pairs")
-        .join(
-            labs.groupby("semantic_mapping_status", dropna=False)[pair_columns]
-            .apply(lambda group: len(group.drop_duplicates()))
-            .rename("n_pairs")
-        )[["n_pairs", "n_rows", "n_patients"]]
+        labs.groupby(status, dropna=False)
+        .agg(n_rows=("patient_id", "size"), n_patients=("patient_id", "nunique"))
+        .join(pairs)[["n_pairs", "n_rows", "n_patients"]]
         .reset_index()
     )
 

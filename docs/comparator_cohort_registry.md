@@ -1,6 +1,8 @@
 # Registro local de cohortes comparadoras
 
-Ejecuta `python src/12_build_comparator_cohort_registry.py` desde EDA con Python 3.12. El productor usa los episodios congelados y el padrón de `obj1_sjd`, que por defecto se busca junto al checkout de EDA. `OBJ1_SJD_ROOT` o `--obj1-root` seleccionan otra copia autorizada. `--eda-root` permite apuntar a un snapshot EDA aislado.
+El entrypoint de uso habitual es `python src/build_comparators.py` desde `obj1_sjd`. El módulo interno EDA conserva el nombre lógico y los productos de Step 12. La ruta `src/12_build_comparator_cohort_registry.py` se conserva para los consumidores existentes y para configurar una fuente autorizada de criterios con `--criteria`. Su validación registra la procedencia que reutilizará el orquestador en ejecuciones posteriores.
+
+Step 12 usa los episodios congelados y el padrón de `obj1_sjd`. Para la interfaz de compatibilidad, `OBJ1_SJD_ROOT` o `--obj1-root` seleccionan la copia autorizada y `--eda-root` permite utilizar un snapshot EDA aislado. Una publicación anterior sin hashes del código, las dependencias y los productos se reconstruye desde sus insumos congelados antes de que el orquestador pueda reutilizarla.
 
 ## Insumos y selección
 
@@ -23,4 +25,4 @@ En el inventario, `All` cuenta cada paciente y episodio una vez. Cada protocolo 
 
 ## Frontera EHR para la siguiente fase
 
-`src/19_filter_btris_patients.py` usa el MRN de la espina SjD y el catálogo `data_raw/unique_OrderSets.csv` para filtrar los extractos autorizados `data_raw/BTRIS/{11D,15D}/`. La siguiente fase tendría que incorporar los IDs admitidos y su vínculo autorizado a MRN al insumo de selección del paso 19, con salidas separadas de los CSV SjD en `data_intermediate/BTRIS/{11D,15D}/`. Para integrar laboratorios posteriormente también harían falta los productos de 20c, 20 y 20b para los comparadores. El registro se ejecuta de forma independiente del orquestador y de Block A.
+`src/19_filter_btris_patients.py` usa el MRN de la espina SjD y el catálogo `data_raw/unique_OrderSets.csv` para filtrar los extractos autorizados `data_raw/BTRIS/{11D,15D}/`. El módulo `src/_internal/comparators/ehr_labs.py` usa el vínculo de MRN documentado en la espina y conserva el ID analítico para el enlace temporal. La salida filtrada y armonizada está en `data_intermediate/BTRIS/comparators/{11D,15D}/`. Los Parquet 20 y 20b están en `data_analytic/BTRIS/comparators/`. Los QC agregados y los hashes están en `outputs/qc/build_comparators/ehr_labs/`. Steps 20 y 20b reciben el baseline de referencia en una vista temporal. Un paciente sin vínculo o sin resultados se conserva en la vista basal de comparadores con su disponibilidad correspondiente. El flujo de SjD se sigue ejecutando por separado.

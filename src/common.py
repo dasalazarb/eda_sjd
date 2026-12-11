@@ -52,8 +52,8 @@ BASELINE_COMPARISON_PATH = (
 )
 
 
-def setup_logger(name: str) -> logging.Logger:
-    log_path = script_output_dir(LOGS_DIR, name) / "execution.log"
+def setup_logger(name: str, *, log_root: Path = LOGS_DIR) -> logging.Logger:
+    log_path = script_output_dir(log_root, name) / "execution.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
@@ -143,17 +143,19 @@ _CURRENT_EXECUTION: ContextVar[ExecutionSummary | None] = ContextVar(
 
 
 @contextmanager
-def execution(script_file: str | Path, *, mode: str | None = None) -> Iterator[ExecutionSummary]:
+def execution(
+    script_file: str | Path, *, mode: str | None = None, log_root: Path = LOGS_DIR,
+) -> Iterator[ExecutionSummary]:
     """Log an attempt and preserve its exit status."""
     started = datetime.now().astimezone()
     wall_start, cpu_start = perf_counter(), process_time()
     mode = mode or ("DEFAULT" if len(sys.argv) == 1 else "CLI")
-    summary = ExecutionSummary(setup_logger(Path(script_file).stem), mode)
+    summary = ExecutionSummary(setup_logger(Path(script_file).stem, log_root=log_root), mode)
     logger = summary.logger
     logger.addFilter(summary)
     token = _CURRENT_EXECUTION.set(summary)
     failed = False
-    record_output(script_output_dir(LOGS_DIR, script_file) / "execution.log", "logs")
+    record_output(script_output_dir(log_root, script_file) / "execution.log", "logs")
 
     with warnings.catch_warnings():
         show_warning = warnings.showwarning
@@ -194,14 +196,15 @@ class OutputBatch:
     """Prepare related files locally, then replace them with rollback on errors."""
 
     def __init__(self) -> None:
-        self._prepared: dict[Path, tuple[Path, str]] = {}
+        self._prepared: dict[Path, tuple[Path | None, str]] = {}
 
     def __enter__(self) -> OutputBatch:
         return self
 
     def __exit__(self, *exc: object) -> None:
         for temporary, _ in self._prepared.values():
-            temporary.unlink(missing_ok=True)
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     def stage(
         self, path: Path, category: str, write: Callable[[Path], object],
@@ -221,6 +224,14 @@ class OutputBatch:
         record_output(path, category, "prepared")
         return temporary
 
+    def stage_removal(self, path: Path, category: str) -> None:
+        """Remove a retired output in the same batch as its replacements."""
+        path = path.parent.resolve() / path.name
+        if path in self._prepared:
+            raise ValueError(f"Repeated output destination: {path}")
+        self._prepared[path] = (None, category)
+        record_output(path, category, "prepared removal")
+
     def publish(self) -> None:
         """Hold directory locks across backup, replacement, and any rollback."""
         with ExitStack() as stack:
@@ -238,9 +249,12 @@ class OutputBatch:
                         os.link(path, backup, follow_symlinks=False)
                         backups[path] = backup
                 for path, (temporary, _) in self._prepared.items():
-                    if path in backups and not path.is_symlink():
-                        temporary.chmod(stat.S_IMODE(path.stat().st_mode))
-                    os.replace(temporary, path)
+                    if temporary is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        if path in backups and not path.is_symlink():
+                            temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+                        os.replace(temporary, path)
                     replaced.append(path)
             except BaseException as error:
                 for path in reversed(replaced):
@@ -253,15 +267,18 @@ class OutputBatch:
                     except OSError:
                         if backup is not None:
                             preserve.add(backup)
-                        error.add_note(f"Rollback failed for {path}; backup: {backup}")
+                        if hasattr(error, "add_note"):
+                            error.add_note(f"Rollback failed for {path}; backup: {backup}")
+                        else:
+                            logging.getLogger(__name__).error("Rollback failed for %s; backup: %s", path, backup)
                         record_output(path, self._prepared[path][1], "rollback failed")
                 raise
             finally:
                 for backup in backups.values():
                     if backup not in preserve:
                         backup.unlink(missing_ok=True)
-        for path, (_, category) in self._prepared.items():
-            record_output(path, category)
+        for path, (temporary, category) in self._prepared.items():
+            record_output(path, category, "removed" if temporary is None else "published")
 
 
 def write_output(

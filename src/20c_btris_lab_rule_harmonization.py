@@ -258,15 +258,15 @@ def build_qc(harmonized: pd.DataFrame) -> dict[str, pd.DataFrame]:
     }
 
 
-def _read_lab_file(path: Path) -> pd.DataFrame:
+def _read_lab_file(path: Path, *, preserve_mrn_text: bool = False) -> pd.DataFrame:
     """Read a protocol-specific laboratory CSV or Parquet file."""
     suffix = path.suffix.lower()
     if suffix == ".csv":
-        return pd.read_csv(
-            path,
-            low_memory=False,
-            dtype={"Observation Value": "object"},
-        )
+        types = {"Observation Value": "object"}
+        if preserve_mrn_text:
+            columns = pd.read_csv(path, nrows=0).columns
+            types.update({name: "string" for name in columns if name.strip().casefold() == "mrn"})
+        return pd.read_csv(path, low_memory=False, dtype=types)
     if suffix == ".parquet":
         frame = pd.read_parquet(path)
         if "Observation Value" in frame.columns:
@@ -284,6 +284,7 @@ def run(btris_root: Path, rule_path: Path, qc_dir: Path) -> None:
 
 def _run(
     btris_root: Path, rule_path: Path, qc_dir: Path, summary: ExecutionSummary, files: OutputBatch,
+    *, preserve_mrn_text: bool = False,
 ) -> None:
     logger = summary.logger
     for protocol in PROTOCOLS:
@@ -318,7 +319,7 @@ def _run(
         for path in paths:
             if path.resolve().is_relative_to(RAW_DIR.resolve()):
                 raise ValueError(f"20c requires a filtered lab file from step 19: {path}")
-            labs = _read_lab_file(path)
+            labs = _read_lab_file(path, preserve_mrn_text=True) if preserve_mrn_text else _read_lab_file(path)
             rows_before = len(labs)
             original_columns = set(labs.columns)
             harmonized = harmonize_labs(labs, rules)
