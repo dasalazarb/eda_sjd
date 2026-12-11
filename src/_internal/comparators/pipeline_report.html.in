@@ -2,26 +2,58 @@
   <h2>Pipeline status</h2>
   <p id="pipeline-status"></p>
   <div id="pipeline-phases" class="scroll"></div>
+  <p id="pipeline-warnings" class="muted"></p>
 </section>
 <section>
-  <h2>EHR and laboratory availability</h2>
+  <h2>EHR and laboratory availability, clinical coverage and semantic changes</h2>
   <div class="controls">
     <label>Modality <select id="ehr-modality"></select></label>
     <label>Variable <select id="ehr-variable"></select></label>
   </div>
   <p class="muted">Denominators count admitted patients with a source episode in the selected protocol.
-    EHR and laboratory rows use the extract protocol. Baseline laboratory selection uses the complete patient history.</p>
+    EHR and laboratory rows use the extract protocol. Baseline laboratory selection uses the complete patient history.
+    Clinical and semantic counts use episodes in the selected source protocol. Coverage counts observed data.</p>
   <div id="ehr-table" class="scroll"></div>
   <div id="ehr-chart" class="chart"></div>
+</section>
+<section id="lab-quality" hidden>
+  <h2>Laboratory quality</h2>
+  <div id="mapping-counts" class="scroll"></div>
+  <p class="muted">Candidate pairs use original order and cluster names. The candidate rule counts records with a missing
+    canonical analyte or semantic status of unexpected unmapped. Mapping-status counts use the separate reference-match field.
+    A linked episode ID does not establish a clinical visit.</p>
+  <div id="episode-matching" class="scroll"></div>
+  <div id="semantic-mapping" class="scroll"></div>
+  <div id="unmapped-priority" class="scroll"></div>
+  <div id="baseline-selection" class="scroll"></div>
 </section>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
   const pipeline = DATA.pipeline;
   el('pipeline-status').textContent =
     `${pipeline.status} · ${pipeline.phases_implemented} of ${pipeline.phases_total} phases implemented`;
-  table('pipeline-phases', ['Phase','Status','Detail'], Object.entries(pipeline.phases).map(([phase,stage]) => [
-    phase.replaceAll('_',' '), stage.status, stage.reason || stage.manifest
+  table('pipeline-phases', ['Phase','Status','Counts','Detail'], Object.entries(pipeline.phases).map(([phase,stage]) => [
+    phase.replaceAll('_',' '), stage.status,
+    Object.entries(stage.counts || {}).filter(([, n]) => typeof n === 'number')
+      .map(([name, n]) => `${name.replaceAll('_',' ')} ${n}`).join(' · '),
+    stage.reason || stage.effective || stage.manifest
   ]));
+  el('pipeline-warnings').textContent = Object.keys(pipeline.warnings || {}).join(' · ');
+  const quality = pipeline.ehr_quality;
+  if (quality?.mapping) {
+    el('lab-quality').hidden = false;
+    table('mapping-counts', ['Metric','Count'], Object.entries(quality.mapping)
+      .filter(([, n]) => typeof n === 'number').map(([name, n]) => [name.replaceAll('_', ' '), n]));
+    table('episode-matching', ['Step 20 episode match','Records','Percent of all records'],
+      quality.episode_match.map(r => [r.episode_match_method, r.n, r.percent.toFixed(1)]));
+    table('semantic-mapping', ['Step 20 semantic status','Pairs within status','Records','Patients'],
+      quality.semantic_mapping.map(r => [r.semantic_mapping_status, r.n_pairs, r.n_rows, r.n_patients]));
+    table('unmapped-priority', ['Unmapped candidate priority','Pairs','Records','Patients'],
+      quality.unmapped_priority.map(r => [r.audit_priority, r.n_pairs, r.n_rows, r.n_patients_unique]));
+    table('baseline-selection', ['Step 20b feature','Patients','Eligible','Measured','Primary status','Post-baseline rescue','Conflicts','Discordance'],
+      quality.baseline_selection.map(r => [r.baseline_feature,r.n_patients_total,r.n_patients_eligible,r.n_with_any_measurement,
+        r.n_with_primary_status,r.n_postbaseline_rescue,r.n_same_day_conflicts,r.n_longitudinal_discordance]));
+  }
   const rows = DATA.ehr_coverage;
   function refreshVariables() {
     const mode = el('ehr-modality').value;
@@ -35,16 +67,19 @@ document.addEventListener('DOMContentLoaded', () => {
       && (group === 'All' || r.group === group)
       && r.modality === el('ehr-modality').value && r.variable === el('ehr-variable').value);
     table('ehr-table',['Group','Admitted','With MRN link','Observed','Records','Without episode','Unmapped'],
-      scoped.map(r => [r.group,r.patients,r.linked,r.observed,r.records ?? '—',r.unlinked_episodes ?? '—',r.unmapped ?? '—']));
-    const traces = scoped.length ? [{
-      type:'bar', x:scoped.map(r => r.group), y:scoped.map(r => r.observed),
-      marker:{color:scoped.map(r => palette[r.group])},
-      text:scoped.map(r => `${r.observed} / ${r.patients}`),
-      textposition:'auto', customdata:scoped.map(r => r.patients),
+      scoped.map(r => [r.group,r.patients,r.linked ?? '—',r.applicability === 'not_applicable' ? 'Not applicable' : r.observed,
+        r.records ?? '—',r.unlinked_episodes ?? '—',r.unmapped ?? '—']));
+    const plotted = scoped.filter(r => r.observed !== null);
+    const traces = plotted.length ? [{
+      type:'bar', x:plotted.map(r => r.group), y:plotted.map(r => r.observed),
+      marker:{color:plotted.map(r => palette[r.group])},
+      text:plotted.map(r => `${r.observed} / ${r.patients}`),
+      textposition:'auto', customdata:plotted.map(r => r.patients),
       hovertemplate:'%{x}: %{y} of %{customdata} admitted patients<extra></extra>'
     }] : [];
     Plotly.react(el('ehr-chart'),traces,{
-      ...layout, title:{text:traces.length?'Patients with observed data':'No coverage for this selection'},
+      ...layout, title:{text:traces.length ? (el('ehr-modality').value === 'Semantic changes' ? 'Patients with changed values' : 'Patients with observed data')
+        : 'No applicable coverage for this selection'},
       yaxis:{rangemode:'tozero'}
     },config);
   }

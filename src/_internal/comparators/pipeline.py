@@ -14,20 +14,15 @@ from typing import Iterator
 
 from common import ROOT, OutputBatch, execution, script_output_dir
 from _internal.comparator_inventory import write_report
-from . import cohort_registry, ehr_labs
+from . import cohort_registry, ehr_labs, continuation
+from _internal.visit_review import fingerprint
 from .artifacts import Blocked, checked_output, write_manifest
 
 STEM = "build_comparators"
-PENDING = {
-    "clinical_features": "Requires review of real comparator EHR coverage and modality contracts.",
-    "integration": "Requires validated clinical features and the comparator POP contract.",
-    "semantic_harmonization": "Requires validated integration and authorized local semantic resources.",
-    "downstream_validation": "Requires the validated comparator Effective dataset.",
-}
 
 
 @contextmanager
-def _eda_lock(root: Path) -> Iterator[None]:
+def _pipeline_lock(root: Path) -> Iterator[None]:
     path = checked_output(root, root / "outputs/qc" / STEM / ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as lock:
@@ -45,7 +40,7 @@ def _registry_payload(path: Path) -> dict:
 
 
 def run(eda_root: Path, obj1_root: Path) -> int:
-    """Run the available phases and publish their global status in OBJ1."""
+    """Run all six phases and publish their global status in OBJ1."""
     eda_root, obj1_root = eda_root.resolve(), obj1_root.resolve()
     if eda_root == obj1_root:
         raise ValueError("This entrypoint expects the separate EDA and OBJ1 checkouts")
@@ -56,25 +51,30 @@ def run(eda_root: Path, obj1_root: Path) -> int:
     stages: dict[str, dict] = {
         "cohort_registry": {"status": "BLOCKED", "reason": "Registry validation has not run."},
         "ehr_labs": {"status": "BLOCKED", "reason": "Requires a verified cohort registry."},
-        **{phase: {"status": "NOT_IMPLEMENTED", "reason": reason} for phase, reason in PENDING.items()},
+        **{phase: {"status": "BLOCKED", "reason": "Requires successful preceding phases."}
+           for phase in continuation.PHASES},
     }
     paths = {
         "eda": str(eda_root), "obj1": str(obj1_root), "validation": str(qc_path), "report": str(html_path),
     }
-    status = "WARNING"
+    status = "SUCCESS"
     current = "cohort_registry"
     html_data = {"inventory": [], "patients": [], "protocols": ["All", "11D", "15D", "Unknown"]}
-    coverage = []
+    ehr_quality = {}
     try:
         with execution(STEM, mode="COMPARATOR_PIPELINE", log_root=log_root) as summary:
-            with _eda_lock(eda_root):
+            with _pipeline_lock(eda_root), _pipeline_lock(obj1_root):
+                protected = continuation.protected_paths(eda_root, obj1_root)
+                before = fingerprint(protected)
                 try:
-                    action, manifest = cohort_registry.run_or_reuse(eda_root, obj1_root)
+                    action, registry = cohort_registry.run_or_reuse(eda_root, obj1_root)
                     products = cohort_registry.destinations(eda_root)
                     html_data = _registry_payload(products["html"])
-                    stages[current] = {"status": action, "counts": manifest["counts"],
+                    stages[current] = {"status": action, "counts": registry["counts"],
                                        "manifest": str(products["validation"]),
-                                       "warnings": manifest["warnings"]}
+                                       "warnings": registry["warnings"]}
+                    for warning in registry["warnings"]:
+                        summary.logger.warning("%s", warning)
                     current = "ehr_labs"
                     action, manifest = ehr_labs.run_or_reuse(eda_root, summary)
                     filtered, analytic, qc = ehr_labs._paths(eda_root)
@@ -82,9 +82,20 @@ def run(eda_root: Path, obj1_root: Path) -> int:
                         "status": action, "counts": manifest["counts"], "manifest": str(qc / ehr_labs.MANIFEST),
                         "filtered_extracts": str(filtered), "datasets": str(analytic),
                     }
-                    coverage = manifest["coverage"]
+                    ehr_quality = continuation.verified_eda(eda_root, registry, manifest)
                     if not manifest["counts"]["with_ehr_records"]:
                         summary.logger.warning("Authorized extracts contain zero retained comparator EHR records.")
+                    for current in continuation.PHASES:
+                        stages[current] = continuation.run_phase(eda_root, obj1_root, current, before, summary.logger)
+                        for warning in stages[current].get("warnings", []):
+                            summary.logger.warning("%s: %s", current, warning)
+                        for category, count in stages[current].get("runtime_warnings", {}).items():
+                            summary.logger.warning("%s: %s warnings of type %s", current, count, category)
+                        if stages[current]["status"] in {"BLOCKED", "FAILED"}:
+                            status = "FAILED"
+                            summary.logger.warning("%s %s: %s", current, stages[current]["status"],
+                                                   stages[current].get("reason", "No valid publication"))
+                            break
                 except (Blocked, FileNotFoundError) as error:
                     status = "FAILED"
                     stages[current] = {"status": "BLOCKED", "reason": str(error)}
@@ -97,18 +108,30 @@ def run(eda_root: Path, obj1_root: Path) -> int:
                     )
                     stages[current] = {"status": "FAILED", "reason": f"{type(error).__name__}: {locations}"}
                     summary.logger.error("%s failed: %s", current, stages[current]["reason"])
-                summary.logger.warning("Phases 3–6 require review of real comparator EHR coverage. No integrated or Effective publication.")
+                after = fingerprint(protected)
+                if before != after:
+                    status = "FAILED"
+                    stages["downstream_validation"] = {
+                        "status": "FAILED", "reason": "Protected SjD artifacts changed during the attempt.",
+                    }
+                    summary.logger.error("Protected SjD artifacts changed during the attempt.")
+                if status != "FAILED" and summary.warnings:
+                    status = "WARNING"
+                coverage = ehr_quality.pop("coverage", []) + continuation.coverage_payload(obj1_root, stages)
                 summary.counts.clear()
                 summary.counts.update(stages["ehr_labs"].get("counts", {}))
                 if not summary.counts:
                     summary.counts.update(stages["cohort_registry"].get("counts", {}).get("selection_status", {}))
+                summary.counts.update(stages["downstream_validation"].get("counts", {}))
                 summary.results = {
                     "phases": {phase: stage["status"] for phase, stage in stages.items()},
-                    "phases_implemented": 2, "phases_total": 6, "roots_and_products": paths,
+                    "phases_implemented": len(stages), "phases_total": len(stages), "roots_and_products": paths,
                 }
                 payload = {
-                    "status": status, "phases_implemented": 2, "phases_total": 6,
-                    "phases": stages, "paths": paths,
+                    "status": status, "phases_implemented": len(stages), "phases_total": len(stages),
+                    "phases": stages, "paths": paths, "ehr_quality": ehr_quality,
+                    "canonical_sjd_sha256_before": before, "canonical_sjd_sha256_after": after,
+                    "warnings": dict(summary.warnings),
                 }
                 html_data.update(pipeline=payload, ehr_coverage=coverage)
                 with OutputBatch() as files:
