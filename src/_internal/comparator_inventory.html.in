@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:">
+<title>Comparator cohort inventory</title>
+<style>
+  body { max-width: 1280px; margin: auto; padding: 1.25rem; color: #172d38; background: #f2f6f6; font: 15px system-ui, sans-serif; }
+  h1, h2 { margin: 0 0 .65rem; } p { margin: .65rem 0; }
+  section { margin: 1rem 0; padding: 1rem; background: white; border: 1px solid #d5e3e4; border-radius: .5rem; }
+  .controls, #summary { display: flex; flex-wrap: wrap; gap: .8rem; }
+  .controls { align-items: end; } label { display: grid; gap: .2rem; }
+  select, input, button { color: inherit; font: inherit; padding: .35rem; }
+  button { cursor: pointer; } .plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); }
+  .scroll { overflow: auto; max-height: 420px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; border-bottom: 1px solid #d5e3e4; padding: .4rem; }
+  th { position: sticky; top: 0; background: #eef4f4; }
+  tr[aria-selected="true"] { background: #edf6fb; }
+  .chart { min-height: 280px; } #summary div { padding: .4rem .65rem; border-left: 2px solid #367f79; }
+  #summary strong { display: block; font-size: 1.35rem; } .muted { color: #48606a; }
+</style>
+<script>__PLOTLY__</script>
+</head>
+<body>
+<header>
+<h1>Comparator cohort inventory</h1>
+<p>Authorized local use. Classification records historical categories. Report-local patient aliases rotate on regeneration.</p>
+</header>
+<section aria-label="Cohort filters">
+  <div class="controls">
+    <label>Group <select id="group"></select></label>
+    <label>Protocol <select id="protocol"></select></label>
+    <label>Selection status <select id="status"></select></label>
+    <button type="button" id="reset">Restore filters</button>
+  </div>
+  <p class="muted">Patients are unique within a selection. Episodes with both protocols contribute to each protocol separately.
+    Patient-level metrics use the full history of patients with an episode in the selected protocol.</p>
+  <div id="summary" aria-live="polite"></div>
+</section>
+<section>
+  <h2>Patients and episodes</h2>
+  <p class="muted">Select a bar to filter by its group and selection status.</p>
+  <div class="plots"><div id="patientsChart" class="chart"></div><div id="episodesChart" class="chart"></div></div>
+  <div id="availability" class="scroll"></div>
+</section>
+<section>
+  <h2>Clinical visits and follow-up</h2>
+  <div class="plots"><div id="visitsChart" class="chart"></div><div id="followupChart" class="chart"></div></div>
+  <p id="followupNotes" class="muted"></p>
+</section>
+<section>
+  <h2>Patients in the selection</h2>
+  <label>Search by alias, historical code or reason <input id="search" type="search"></label>
+  <p id="matches" aria-live="polite"></p>
+  <div id="patientsTable" class="scroll"></div>
+</section>
+<section>
+  <h2>Classification history <span id="patientTitle"></span></h2>
+  <p id="anchor" class="muted">Select a patient to inspect their episodes.</p>
+  <div id="timeline" class="chart"></div>
+  <div id="timelineTable" class="scroll"></div>
+</section>
+<script id="payload" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const DATA = JSON.parse(document.getElementById('payload').textContent);
+const el = id => document.getElementById(id);
+const palette = {'SjD':'#245995','HV':'#237c71','RSSA':'#a55314','RSSU':'#7448a0',
+  'Other':'#8b4973','EA Excluded':'#9b3a3a','Indeterminate':'#56636f'};
+const statuses = {sjd:'SjD', comparator:'Admitted', review:'Pending review', no_classification:'No classification'};
+const config = {responsive:true, displaylogo:false, scrollZoom:true, typesetMath:false,
+  modeBarButtonsToRemove:['toImage']};
+const filterIds = ['group', 'protocol', 'status'];
+const chartIds = ['patientsChart','episodesChart','visitsChart','followupChart','timeline'];
+const layout = {height:300, margin:{l:58,r:24,t:40,b:66}, font:{family:'system-ui'}, uirevision:'inventory'};
+let selected = null;
+
+function choices(id, values, names={}) {
+  el(id).replaceChildren(...values.map(value => new Option(names[value] || value, value)));
+}
+choices('group', ['All', ...new Set(DATA.inventory.map(row => row.cohort_group))]);
+choices('protocol', DATA.protocols);
+choices('status', ['All', ...Object.keys(statuses)], statuses);
+
+function inSelection(group, status) {
+  return (el('group').value === 'All' || el('group').value === group)
+    && (el('status').value === 'All' || el('status').value === status);
+}
+function table(container, headers, rows, aliases=null) {
+  const result = document.createElement('table');
+  const head = result.createTHead().insertRow();
+  for (const value of headers) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = value;
+    head.append(cell);
+  }
+  const body = result.createTBody();
+  rows.forEach((values, index) => {
+    const tr = body.insertRow();
+    values.forEach((value, column) => {
+      const cell = tr.insertCell();
+      if (aliases && column === 0) {
+        const alias = aliases[index];
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = value;
+        button.onclick = () => {
+          selected = alias;
+          renderPatients(visiblePatients());
+          renderTimeline();
+          el('patientsTable').querySelector('[aria-selected="true"] button')?.focus();
+        };
+        tr.setAttribute('aria-selected', String(alias === selected));
+        cell.append(button);
+      } else {
+        cell.textContent = value;
+      }
+    });
+  });
+  el(container).replaceChildren(result);
+}
+function visiblePatients() {
+  const protocol = el('protocol').value;
+  return DATA.patients.filter(patient => inSelection(patient.group, patient.status)
+    && (protocol === 'All' || patient.protocols.includes(protocol)));
+}
+function renderPatients(patients) {
+  const query = el('search').value.trim().toLowerCase();
+  const matches = patients.filter(p => [p.alias,p.codes,p.reason].join(' ').toLowerCase().includes(query));
+  table('patientsTable', ['Alias','Group','Status','Reason','Historical codes','Clinical visits','Reference baseline'],
+    matches.map(p => [p.alias,p.group,statuses[p.status],p.reason.replaceAll('_',' '),p.codes,p.visits,p.baseline?'Available':'Missing']),
+    matches.map(p => p.alias));
+  el('matches').textContent = `${matches.length} of ${patients.length} patients shown`;
+}
+function cohortBar(id, rows, metric, title, total) {
+  const traces = Object.keys(statuses).map(status => {
+    const parts = rows.filter(r => r.selection_status === status);
+    return {type:'bar',name:statuses[status],x:parts.map(r => r.cohort_group),y:parts.map(r => r[metric]),
+      marker:{color:parts.map(r => palette[r.cohort_group]),pattern:{shape:{sjd:'',comparator:'',review:'/',no_classification:'.'}[status]}},
+      text:parts.map(r => r[metric]),textposition:'auto',
+      customdata:parts.map(r => [r.cohort_group,status]),
+      hovertemplate:`%{x} · ${statuses[status]}<br>%{y} of ${total} in selection<extra></extra>`};
+  }).filter(trace => trace.x.length);
+  return Plotly.react(el(id),traces,{...layout,title:{text:title},barmode:'group',yaxis:{rangemode:'tozero'}},config);
+}
+function distribution(id, patients, field, title, axis) {
+  const traces = Object.keys(palette).map(group => {
+    const values = patients.filter(p => p.group === group && p[field] !== null).map(p => p[field]);
+    return {type:'histogram',name:group,x:values,marker:{color:palette[group]},
+      ...(field === 'visits' ? {xbins:{start:-.5,size:1}} : {bingroup:'days'}),
+      hovertemplate:'%{x}<br>%{y} patients<extra>%{fullData.name}</extra>'};
+  }).filter(trace => trace.x.length);
+  return Plotly.react(el(id),traces,{...layout,title:{text:title},barmode:'stack',xaxis:{title:{text:axis}},yaxis:{title:{text:'Patients'}}},config);
+}
+function renderTimeline() {
+  const patient = DATA.patients.find(p => p.alias === selected);
+  const protocol = el('protocol').value;
+  const events = patient?.events.filter(event => protocol === 'All' || event.protocols.includes(protocol)) || [];
+  const dated = events.filter(event => event.day !== null);
+  el('patientTitle').textContent = patient?.alias || '';
+  el('anchor').textContent = patient ? (patient.baseline
+    ? 'Day 0 is the reference baseline. Episode history can contain evidence after the anchor. Baseline classification uses only observations on the anchor date.'
+    : 'Day 0 is the first dated episode. This patient has no reference baseline.')
+    : 'Select a patient to inspect their episodes.';
+  table('timelineTable', ['Relative day','Episode type','Original codes','Normalized codes','Classification state','Protocol','Anchor observations'],
+    events.map(e => [e.day ?? 'Undated',e.clinical?'Clinical':'Nonclinical',e.original||'—',e.codes,
+      [e.status,e.changed?'changed':'',e.baseline?'reference baseline':''].filter(Boolean).join(' · '),
+      e.protocols.join(', '),e.onAnchor||'']));
+  return Plotly.react(el('timeline'),dated.length ? [{
+    type:'scatter',mode:'markers',x:dated.map(e => e.day),y:dated.map(e => e.codes),
+    customdata:dated.map(e => [e.original||e.codes,e.status,e.onAnchor||'',e.protocols.join(', ')]),
+    hovertemplate:'Day %{x}<br>Historical codes: %{customdata[0]}<br>%{customdata[1]} · %{customdata[3]}<br>%{customdata[2]}<extra></extra>',
+    marker:{color:palette[patient.group],size:12,symbol:dated.map(e => e.baseline?'star':e.status==='conflict'?'x':e.changed?'diamond':'circle')}
+  }] : [],{...layout,uirevision:selected,xaxis:{title:{text:'Relative day'}},yaxis:{type:'category',automargin:true}},config);
+}
+async function render() {
+  const protocol = el('protocol').value;
+  const rows = DATA.inventory.filter(r => r.protocol === protocol && inSelection(r.cohort_group,r.selection_status));
+  const total = (key, subset=rows) => subset.reduce((sum,row) => sum+row[key],0);
+  const byStatus = status => total('patients',rows.filter(r => r.selection_status===status));
+  const metrics = [['Patients',total('patients')],['Episodes',total('episodes')],['Candidates',total('candidates')],
+    ['Admitted',byStatus('comparator')],['Pending review',byStatus('review')],['No classification',byStatus('no_classification')],
+    ['Reference baseline',total('baseline_available')],['Observed follow-up',total('follow_up_observed')]];
+  el('summary').replaceChildren(...metrics.map(([label,value]) => {
+    const item = document.createElement('div');
+    const count = document.createElement('strong');
+    count.textContent = value;
+    item.append(count,label);
+    return item;
+  }));
+  table('availability',['Group','Status','Patients','Baseline','2002 documented','2016 documented','Neither documented','Discordant'],
+    rows.map(r => [r.cohort_group,statuses[r.selection_status],r.patients,r.baseline_available,r.criteria_2002_available,
+      r.criteria_2016_available,r.criteria_unchecked,r.criteria_discordance]));
+  el('followupNotes').textContent = `Single clinical visit with baseline: ${total('follow_up_single_visit')}. No baseline: ${total('follow_up_no_baseline')}. Multiple visits without an evaluable later date: ${total('follow_up_not_evaluable')}.`;
+  const patients = visiblePatients();
+  if (!patients.some(p => p.alias === selected)) selected = null;
+  renderPatients(patients);
+  await Promise.all([
+    cohortBar('patientsChart',rows,'patients','Unique patients',total('patients')),
+    cohortBar('episodesChart',rows,'episodes','Episodes',total('episodes')),
+    distribution('visitsChart',patients,'visits','Clinical visits per patient','Visits'),
+    distribution('followupChart',patients,'days','Observed follow-up','Days from reference baseline'),
+    renderTimeline()
+  ]);
+}
+function selectBar(event) {
+  const [group,status] = event.points[0].customdata;
+  el('group').value = group;
+  el('status').value = status;
+  render();
+}
+filterIds.forEach(id => el(id).addEventListener('change', render));
+el('search').addEventListener('input', () => renderPatients(visiblePatients()));
+el('reset').onclick = async () => {
+  filterIds.forEach(id => { el(id).value = 'All'; });
+  el('search').value = '';
+  selected = null;
+  await render();
+  chartIds.forEach(id => Plotly.relayout(el(id),{'xaxis.autorange':true,'yaxis.autorange':true}));
+};
+render().then(() => ['patientsChart','episodesChart'].forEach(id => el(id).on('plotly_click', selectBar)));
+</script>
+</body>
+</html>

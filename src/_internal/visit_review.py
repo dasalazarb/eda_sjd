@@ -11,6 +11,11 @@ SCHEMA = 1
 ACTIONS = {"correct_date", "exclude_from_clinical", "merge", "keep_separate", "set_anchor_date"}
 
 
+def patient_aliases(ordered_patients):
+    """Assign report-local patient aliases in the supplied order."""
+    return {patient: f"P{index:03d}" for index, patient in enumerate(ordered_patients, 1)}
+
+
 def sha256(path):
     h = hashlib.sha256()
     with Path(path).open('rb') as f:

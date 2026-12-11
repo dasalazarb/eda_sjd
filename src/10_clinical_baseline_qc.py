@@ -20,6 +20,12 @@ from common import (
     write_frame,
 )
 
+from _internal.cohort_classification import (
+    SJD_CLASS_COL,
+    SJD_TARGET_CLASSES,
+    sjogrens_class_tokens as _sjogrens_class_tokens,
+)
+
 INPUT_PATH = (
     ANALYTIC_DIR
     / "visits_long_collapsed_by_clinical_episode_codebook_corrected.parquet"
@@ -36,9 +42,6 @@ ESSPRI_COMPONENT_COLS = (
     "esspri_questionnaire__fatigue",
     "esspri_questionnaire__pain",
 )
-SJD_CLASS_COL = "visit_summary_form__sjogrens_class"
-SJD_TARGET_CLASSES = {"1", "2", "4"}
-EMPTY_LIKE_LITERALS = {"", "nan", "none", "null", "na", "n/a"}
 REQUIRED_COLUMNS = {
     *KEYS,
     "episode_start_date",
@@ -86,22 +89,6 @@ def _valid_score(series: pd.Series, upper: int) -> pd.Series:
     """Parse observed numeric scores and mask out-of-range values."""
     numeric = pd.to_numeric(series.astype("string").str.strip(), errors="coerce")
     return numeric.where(numeric.between(0, upper)).astype(float)
-
-
-def _sjogrens_class_tokens(value: object) -> list[str]:
-    """Extract normalized Sjögren class tokens using the longitudinal 09b logic."""
-    if pd.isna(value):
-        return []
-    tokens: list[str] = []
-    for raw_token in str(value).split("|"):
-        token = raw_token.strip()
-        if token.casefold() in EMPTY_LIKE_LITERALS:
-            continue
-        numeric = pd.to_numeric(token, errors="coerce")
-        if pd.notna(numeric) and float(numeric).is_integer():
-            token = str(int(numeric))
-        tokens.append(token)
-    return tokens
 
 
 def _patient_sjogrens_classes(episodes: pd.DataFrame) -> pd.DataFrame:

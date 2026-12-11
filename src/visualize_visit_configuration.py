@@ -14,7 +14,7 @@ import re
 
 import pandas as pd
 from plotly.offline import get_plotlyjs
-from _internal.visit_review import SCHEMA, fingerprint, snapshot_id, private_json, read_json
+from _internal.visit_review import SCHEMA, fingerprint, patient_aliases, snapshot_id, private_json, read_json
 from _internal.visit_score_review import add_score_review, COLS
 
 EDITOR_JS = Path(__file__).resolve().parent / '_internal' / 'visit_review_timeline.js'
@@ -88,7 +88,7 @@ def build_payload(source, mapping, manifest, sjd, roster, data_columns, has_info
     # Display real canonical patient IDs in this authorized local report; retain internal row aliases.
     people = sorted(cohort, key=str) + sorted(set(source.patient_id)-cohort, key=str)
     out = []
-    for i, pid in enumerate(people, 1):
+    for pid, alias in patient_aliases(people).items():
         patient = meta.loc[meta.patient_id.eq(pid)].sort_values(['collection_date','_pos'], na_position='last')
         episode_aliases = {eid: f'E{j:03d}' for j,eid in enumerate(patient.clinical_episode_id.unique(), 1)}
         events = []
@@ -101,7 +101,7 @@ def build_payload(source, mapping, manifest, sjd, roster, data_columns, has_info
                 def scalar(name):
                     value = src.get(name)
                     return None if pd.isna(value) else str(value)
-                registry_rows.append(dict(patient=f'P{i:03d}', record=f'R{j:03d}', patient_id=str(pid),
+                registry_rows.append(dict(patient=alias, record=f'R{j:03d}', patient_id=str(pid),
                     raw_id=str(row.row_id_raw), source_protocol=scalar('source_protocol'),
                     source_file=scalar('source_file'), original_patient=scalar('ids__patient_record_number'),
                     interval=label, date=day(row.collection_date), episode=episode_aliases[row.clinical_episode_id], canonical_episode_id=str(row.clinical_episode_id)))
@@ -111,7 +111,7 @@ def build_payload(source, mapping, manifest, sjd, roster, data_columns, has_info
                                span=None if pd.isna(row.episode_span_days) else int(row.episode_span_days),
                                rule='' if pd.isna(row.assignment_rule) else str(row.assignment_rule),
                                stage='' if pd.isna(row.merge_stage) else str(row.merge_stage), groups=present))
-        out.append(dict(id=f'P{i:03d}', patient_id=str(pid), longitudinal=pid in cohort, baseline=baselines.get(pid), events=events))
+        out.append(dict(id=alias, patient_id=str(pid), longitudinal=pid in cohort, baseline=baselines.get(pid), events=events))
     labels = sorted({e['interval'] for p in out for e in p['events']}, key=str.casefold)
     return dict(patients=out, intervals=labels, groups=names, group_fields=nfields,
                 counts=dict(patients=len(out), longitudinal=len(cohort), records=len(source), undated=int(source.collection_date.isna().sum())))
