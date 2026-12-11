@@ -9,13 +9,17 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from _internal.comparators import cohort_registry, ehr_labs, pipeline
+from _internal.comparators import cohort_registry, continuation, ehr_labs, pipeline
 from _internal.visit_review import fingerprint
 from test_comparator_cohort_registry import fixture_paths, run_entrypoint
 
 
 @pytest.fixture
-def snapshot(tmp_path):
+def snapshot(tmp_path, monkeypatch):
+    # These tests focus on the EDA publishers and the handoff to OBJ1.
+    monkeypatch.setattr(continuation, "run_phase",
+                        lambda *args: {"status": "EXECUTED", "counts": {}})
+    monkeypatch.setattr(continuation, "coverage_payload", lambda *args: [])
     eda, obj1, criteria = fixture_paths(tmp_path)
     paths = [
         eda / "data_analytic/clinical_episode_spine_all.parquet",
@@ -90,7 +94,8 @@ def test_execute_reuse_invalidate_and_rollback(snapshot):
     assert status["status"] == "WARNING"
     assert status["phases"]["cohort_registry"]["status"] == "REUSED"
     assert status["phases"]["ehr_labs"]["status"] == "EXECUTED"
-    assert status["phases"]["integration"]["status"] == "NOT_IMPLEMENTED"
+    assert status["phases"]["integration"]["status"] == "EXECUTED"
+    assert status["ehr_quality"]["mapping"]["records_without_episode_id"] == 1
     counts = status["phases"]["ehr_labs"]["counts"]
     assert (counts["admitted_patients"], counts["with_ehr_records"], counts["lab_records"]) == (7, 2, 3)
     assert counts["lab_records_without_episode"] == 1
@@ -159,3 +164,26 @@ def test_symlink_destination_cannot_touch_sjd(snapshot):
     assert _run(eda, obj1) == 2
     assert _status(obj1)["phases"]["ehr_labs"]["status"] == "FAILED"
     assert sentinel.read_text() == "Protected SjD output"
+
+
+def test_blocked_obj1_keeps_eda_and_prior_integration(snapshot, monkeypatch):
+    eda, obj1 = snapshot
+    assert _run(eda, obj1) == 0
+    lab = eda / "data_analytic/BTRIS/comparators" / ehr_labs.LAB_OUTPUTS[0]
+    previous = obj1 / continuation.PHASES["integration"] / continuation.MASTER
+    previous.parent.mkdir(parents=True)
+    previous.write_bytes(b"prior publication")
+    hashes = fingerprint({"laboratories": lab, "prior integration": previous})
+    calls = []
+
+    def block(eda, obj1, phase, before, logger):
+        calls.append(phase)
+        if phase == "integration":
+            return {"status": "BLOCKED", "reason": "Synthetic missing integration dependency"}
+        return {"status": "REUSED"}
+
+    monkeypatch.setattr(continuation, "run_phase", block)
+    assert _run(eda, obj1) == 2
+    assert calls == ["clinical_features", "integration"]
+    assert _status(obj1)["phases"]["downstream_validation"]["status"] == "BLOCKED"
+    assert fingerprint({"laboratories": lab, "prior integration": previous}) == hashes
