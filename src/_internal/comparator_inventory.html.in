@@ -40,6 +40,7 @@
     Patient-level metrics use the full history of patients with an episode in the selected protocol.</p>
   <div id="summary" aria-live="polite"></div>
 </section>
+<!-- PIPELINE_SECTION -->
 <section>
   <h2>Patients and episodes</h2>
   <p class="muted">Select a bar to filter by its group and selection status.</p>
@@ -199,6 +200,7 @@ async function render() {
   const patients = visiblePatients();
   if (!patients.some(p => p.alias === selected)) selected = null;
   renderPatients(patients);
+  document.dispatchEvent(new Event("cohort-selection"));
   await Promise.all([
     cohortBar('patientsChart',rows,'patients','Unique patients',total('patients')),
     cohortBar('episodesChart',rows,'episodes','Episodes',total('episodes')),

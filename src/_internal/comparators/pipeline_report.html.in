@@ -1,0 +1,58 @@
+<section>
+  <h2>Pipeline status</h2>
+  <p id="pipeline-status"></p>
+  <div id="pipeline-phases" class="scroll"></div>
+</section>
+<section>
+  <h2>EHR and laboratory availability</h2>
+  <div class="controls">
+    <label>Modality <select id="ehr-modality"></select></label>
+    <label>Variable <select id="ehr-variable"></select></label>
+  </div>
+  <p class="muted">Denominators count admitted patients with a source episode in the selected protocol.
+    EHR and laboratory rows use the extract protocol. Baseline laboratory selection uses the complete patient history.</p>
+  <div id="ehr-table" class="scroll"></div>
+  <div id="ehr-chart" class="chart"></div>
+</section>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const pipeline = DATA.pipeline;
+  el('pipeline-status').textContent =
+    `${pipeline.status} · ${pipeline.phases_implemented} of ${pipeline.phases_total} phases implemented`;
+  table('pipeline-phases', ['Phase','Status','Detail'], Object.entries(pipeline.phases).map(([phase,stage]) => [
+    phase.replaceAll('_',' '), stage.status, stage.reason || stage.manifest
+  ]));
+  const rows = DATA.ehr_coverage;
+  function refreshVariables() {
+    const mode = el('ehr-modality').value;
+    choices('ehr-variable', [...new Set(rows.filter(r => r.modality === mode).map(r => r.variable))].sort());
+  }
+  function renderEhr() {
+    const protocol = el('protocol').value;
+    const group = el('group').value;
+    const pending = !['All','comparator'].includes(el('status').value);
+    const scoped = pending ? [] : rows.filter(r => r.protocol === protocol
+      && (group === 'All' || r.group === group)
+      && r.modality === el('ehr-modality').value && r.variable === el('ehr-variable').value);
+    table('ehr-table',['Group','Admitted','With MRN link','Observed','Records','Without episode','Unmapped'],
+      scoped.map(r => [r.group,r.patients,r.linked,r.observed,r.records ?? '—',r.unlinked_episodes ?? '—',r.unmapped ?? '—']));
+    const traces = scoped.length ? [{
+      type:'bar', x:scoped.map(r => r.group), y:scoped.map(r => r.observed),
+      marker:{color:scoped.map(r => palette[r.group])},
+      text:scoped.map(r => `${r.observed} / ${r.patients}`),
+      textposition:'auto', customdata:scoped.map(r => r.patients),
+      hovertemplate:'%{x}: %{y} of %{customdata} admitted patients<extra></extra>'
+    }] : [];
+    Plotly.react(el('ehr-chart'),traces,{
+      ...layout, title:{text:traces.length?'Patients with observed data':'No coverage for this selection'},
+      yaxis:{rangemode:'tozero'}
+    },config);
+  }
+  choices('ehr-modality', [...new Set(rows.map(r => r.modality))]);
+  refreshVariables();
+  el('ehr-modality').addEventListener('change', () => { refreshVariables(); renderEhr(); });
+  el('ehr-variable').addEventListener('change', renderEhr);
+  document.addEventListener('cohort-selection', renderEhr);
+  renderEhr();
+});
+</script>

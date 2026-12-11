@@ -132,10 +132,14 @@ def report_payload(
     }
 
 
-def write_report(path: Path, payload: dict[str, object]) -> None:
+def write_report(path: Path, payload: dict[str, object], *, consolidated: bool = False) -> None:
     """Write a standalone report with Plotly and safely embedded JSON."""
     data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     data = data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     html = TEMPLATE.read_text(encoding="utf-8")
+    extension = TEMPLATE.with_name("comparators").joinpath("pipeline_report.html.in")
+    html = html.replace("<!-- PIPELINE_SECTION -->", extension.read_text(encoding="utf-8") if consolidated else "")
+    if consolidated:
+        html = html.replace("Comparator cohort inventory", "Comparator pipeline inventory")
     html = html.replace("__PLOTLY__", get_plotlyjs()).replace("__DATA__", data)
     path.write_text(html, encoding="utf-8")
