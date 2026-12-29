@@ -357,3 +357,47 @@ def test_phase2b_complement_without_reference_keeps_quantitative_value():
     assert result["Observation Value"] == "18"
     assert result["harmonization_status"] == "UNINTERPRETABLE"
     assert pd.isna(result["result_category"])
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("19", "NEGATIVE"), ("19.9", "NEGATIVE"), ("20", "INDETERMINATE"),
+    ("25", "INDETERMINATE"), ("25.01", "POSITIVE"),
+    (">25", "POSITIVE"), (">=25", "INDETERMINATE"), (">19", "INDETERMINATE"),
+    ("<20", "NEGATIVE"), ("<=20", "INDETERMINATE"), ("<25", "INDETERMINATE"),
+])
+def test_phase2b2_eu_threshold_and_censored_intervals(value, expected):
+    labs, rules = row("THRESHOLD_BINARY", **{
+        "Order Name": "Anti-RNP,SM,SSA,SSB", "Observation Name": 'Anti-Sjogren"s sy.A',
+        "Cluster Name": "Anti-SS-A Ab (Blood)", "Unit of Measure": "EU",
+        "Normal Range": "0 - 19", "Observation Value": value,
+    })
+    rules["Order Name"] = "ENA Evaluation"
+    rules["Cluster Name"] = "SS-A/Ro Ab, IgG (Blood)"
+    result = MODULE.harmonize_labs(labs, rules)
+    assert result.loc[0, "result_category"] == expected
+    assert result.loc[0, "harmonization_source"] == "literature_inferred_historical_eu"
+    assert result.loc[0, "Observation Value Original"] == value
+    pd.testing.assert_frame_equal(result, MODULE.harmonize_labs(result, rules))
+    for override in ({"Unit of Measure": "U"}, {"Normal Range": "0-20"},
+                     {"Observation Name": "Anti-SmRNP Aby"}, {"Normal Range": ""},
+                     {"Observation Value": "inf"}, {"Observation Value": "-1"}):
+        assert MODULE.harmonize_labs(labs.assign(**override), rules).loc[0, "harmonization_status"] == "NO_RULE"
+
+
+@pytest.mark.parametrize(("order", "observation", "cluster", "unit", "reference", "value", "target", "expected"), [
+    ("Anti-nuclear abs Screen", "Anti-nuclear abs Screen", "Antinuclear Antibody (ANA) (Blood)",
+     "EU", "0-0.9", "1.1", "Anti-Nuclear Antibody", None),
+    ("Anti-JO-1 Antibody", "Jo 1 Ab, IgG", "Jo 1 Ab, IgG (Blood)", "U", "<1 NEGATIVE",
+     "<1", "ENA Evaluation", "NEGATIVE"),
+])
+def test_phase2b2_numeric_alias_preserves_source(order, observation, cluster, unit, reference, value, target, expected):
+    labs, rules = row("THRESHOLD_BINARY", **{
+        "Order Name": order, "Observation Name": observation, "Cluster Name": cluster,
+        "Unit of Measure": unit, "Normal Range": reference, "Observation Value": value,
+    })
+    rules["Order Name"] = target
+    rules["Cluster Name"] = cluster
+    result = MODULE.harmonize_labs(labs, rules).iloc[0]
+    assert result["Observation Value"] == value
+    assert result["Observation Value Original"] == value
+    assert pd.isna(result["result_category"]) if expected is None else result["result_category"] == expected

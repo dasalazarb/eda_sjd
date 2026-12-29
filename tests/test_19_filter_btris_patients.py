@@ -186,3 +186,24 @@ def test_phase2b_admission_requires_exact_observation_unit_and_value(tmp_path):
     )
     assert filtered["Observation Value"].tolist() == ["Positive", "92"]
     assert filtered["Order Name"].tolist() == ["ANTI-SSA", "COMPLEMENT C3"]
+
+
+def test_phase2b2_admission_is_scoped(tmp_path):
+    path = tmp_path / "Lab.csv"
+    rows = [
+        ("123", "ANTI-RNP", "ANTI-RNP", "Anti-RNP Ab (Blood)", "", "", "SCRN NEG"),
+        ("123", "ANTI-RNP", "ANTI-RNP", "Anti-RNP Ab (Blood)", "TODD U", "", "SCRN NEG"),
+        ("123", "Anti-RNP,SM,SSA,SSB", 'Anti-Sjogren"s sy.B', "Anti-SS-B Ab (Blood)", "EU", "0-19", ">25"),
+        ("123", "Anti-RNP,SM,SSA,SSB", 'Anti-Sjogren"s sy.B', "Anti-SS-B Ab (Blood)", "EU", "0-20", ">25"),
+        ("123", "Anti-nuclear abs Screen", "Anti-nuclear abs Screen", "Antinuclear Antibody (ANA) (Blood)", "EU", "0-0.9", "0.3"),
+        ("123", "Anti-JO-1 Antibody", "Jo 1 Ab, IgG", "Jo 1 Ab, IgG (Blood)", "U", "<1 NEGATIVE", "<1"),
+        ("999", "ANTI-RNP", "ANTI-RNP", "Anti-RNP Ab (Blood)", "", "", "SCRN NEG"),
+    ]
+    pd.DataFrame(rows, columns=[
+        "MRN", "Order Name", "Observation Name", "Cluster Name", "Unit of Measure",
+        "Normal Range", "Observation Value",
+    ]).to_csv(path, index=False)
+    filtered, _, _ = btris_filter._filter_single_csv(
+        path, {"123"}, {"ena evaluation", "anti-nuclear antibody"}, preserve_mrn_text=True
+    )
+    assert filtered["Observation Value"].tolist() == ["SCRN NEG", ">25", "0.3", "<1"]
