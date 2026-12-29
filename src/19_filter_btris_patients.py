@@ -216,9 +216,10 @@ def _load_allowed_order_names(path: Path) -> set[str]:
     except KeyError as exc:
         raise KeyError("unique_OrderSets no tiene la columna 'Order Name'.") from exc
     return {
-        str(value).strip().lower()
+        part.strip().lower()
         for value in orders_df[order_col].dropna().tolist()
-        if str(value).strip()
+        for part in str(value).split("|")
+        if part.strip()
     }
 
 

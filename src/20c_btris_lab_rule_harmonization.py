@@ -16,6 +16,8 @@ from typing import Any
 import pandas as pd
 
 from btris_lab_harmonization import (
+    CLUSTER_NAME_ALIASES,
+    ORDER_NAME_ALIASES,
     HarmonizedResult,
     interpret_categorical_binary,
     interpret_continuous_range,
@@ -194,7 +196,23 @@ def harmonize_labs(labs: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     working = working.drop(
         columns=[column for column in TRACE_COLUMNS[1:] if column in working.columns]
     )
-    merged = working.merge(rules, how="left", on=JOIN_COLUMNS, validate="many_to_one")
+    # Resolve the reviewed cluster spelling on lookup keys only. Prefer
+    # source-specific rules: an order alias can have a different assay rule.
+    lookup = rules[JOIN_COLUMNS + ["rule_family"]].copy()
+    lookup["Cluster Name"] = lookup["Cluster Name"].replace(CLUSTER_NAME_ALIASES)
+    if lookup.duplicated(JOIN_COLUMNS).any():
+        raise ValueError("Rule map contains duplicate join keys after cluster aliases")
+    lookup = lookup.set_index(JOIN_COLUMNS)["rule_family"]
+    cluster_keys = working["Cluster Name"].replace(CLUSTER_NAME_ALIASES)
+    exact_keys = pd.MultiIndex.from_arrays([working["Order Name"], cluster_keys])
+    alias_keys = pd.MultiIndex.from_arrays([
+        working["Order Name"].replace(ORDER_NAME_ALIASES),
+        cluster_keys,
+    ])
+    exact = lookup.reindex(exact_keys).reset_index(drop=True)
+    fallback = lookup.reindex(alias_keys).reset_index(drop=True)
+    merged = working.reset_index(drop=True)
+    merged["rule_family"] = exact.combine_first(fallback)
     if len(merged) != len(labs):
         raise RuntimeError("Rule merge changed the number of laboratory rows")
 

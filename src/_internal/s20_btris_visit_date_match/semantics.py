@@ -7,18 +7,12 @@ from pathlib import Path
 
 import pandas as pd
 
+from btris_lab_harmonization import CLUSTER_NAME_ALIASES, ORDER_NAME_ALIASES
+
 from .config import EXPECTED_PAIR_COUNT
 from .normalization import _resolve
 
 
-ORDER_NAME_ALIASES = {
-    "AMYLASE": "Amylase",
-    "ANA HEp-2 Substrate, IgG": "ANA Hep-2 Substrate, IgG",
-    "Anti-CCP Ab": "Anti-CCP AB",
-    "CRYOGLOBULINS": "Cryoglobulins",
-    "RHEUMATOID FACTOR": "Rheumatoid Factor",
-    "URIC ACID": "Uric Acid",
-}
 # Semantic assignments are deliberately exact pair mappings.  The authoritative
 # 256-row pair inventory is supplied separately so additions never require fuzzy
 # matching or silently change analyte meaning.
@@ -491,6 +485,7 @@ def load_reference(path: Path, require_complete: bool = True) -> pd.DataFrame:
             f"Reference is missing columns: {sorted(required - set(reference.columns))}"
         )
     reference = reference.dropna(subset=["order_name", "cluster_name"]).copy()
+    reference["cluster_name"] = reference["cluster_name"].replace(CLUSTER_NAME_ALIASES)
     if reference.duplicated(["order_name", "cluster_name"]).any():
         raise ValueError(
             "Reference contains duplicate exact Order Name/Cluster Name pairs"
@@ -524,7 +519,7 @@ def annotate_expected_pairs(
     out["order_name_original"] = out["order_name"]
     out["cluster_name_original"] = out["cluster_name"]
     out["order_name_canonical"] = out["order_name_original"].replace(ORDER_NAME_ALIASES)
-    out["cluster_name_canonical"] = out["cluster_name_original"]
+    out["cluster_name_canonical"] = out["cluster_name_original"].replace(CLUSTER_NAME_ALIASES)
     metadata = reference[
         [
             "order_name",
@@ -539,6 +534,9 @@ def annotate_expected_pairs(
             "cluster_name": "cluster_name_canonical",
         }
     )
+    metadata["cluster_name_canonical"] = metadata["cluster_name_canonical"].replace(
+        CLUSTER_NAME_ALIASES
+    )
     for index, row in metadata.iterrows():
         override = _semantic_assignment(
             row["order_name_canonical"], row["cluster_name_canonical"]
@@ -552,9 +550,13 @@ def annotate_expected_pairs(
         how="left",
         on=["order_name_canonical", "cluster_name_canonical"],
         indicator=True,
+        validate="many_to_one",
     )
     matched = out.pop("_merge").eq("both")
-    alias_used = out["order_name_original"].ne(out["order_name_canonical"])
+    alias_used = (
+        out["order_name_original"].isin(ORDER_NAME_ALIASES)
+        | out["cluster_name_original"].isin(CLUSTER_NAME_ALIASES)
+    )
     out["mapping_status"] = "unexpected_unmapped"
     out.loc[matched & ~alias_used, "mapping_status"] = "exact_reference"
     out.loc[matched & alias_used, "mapping_status"] = "explicit_alias"
