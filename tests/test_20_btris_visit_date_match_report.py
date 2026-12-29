@@ -817,3 +817,53 @@ def test_recovered_pair_preserves_raw_and_existing_analyte():
     raw["Unit of Measure"] = "unreviewed"
     result = btris.annotate_expected_pairs(btris.normalize_lab_records(raw), ref).iloc[0]
     assert result["mapping_status"] == "unexpected_unmapped"
+
+
+def test_phase2b_qualitative_mapping_preserves_provenance_without_numeric_unit():
+    raw = _raw(["2020-01-01", "2020-01-02", "2020-01-03"],
+               "ANTI-SSA", "Anti-SS-A Ab (Blood)", ["POSITIVE", "20", "NEGATIVE"])
+    raw["Observation Name"] = ["ANTI-SSA", "ANTI-SSA", "other"]
+    raw["Observation Value Original"] = ["Reactive", "20", "Negative"]
+    raw["Unit of Measure"] = "TODD U"
+    reference = _reference(("ENA Evaluation", "SS-A/Ro Ab, IgG (Blood)"))
+    output = btris.annotate_expected_pairs(btris.normalize_lab_records(raw), reference)
+    accepted = output.iloc[0]
+    assert accepted["mapping_status"] == "explicit_alias"
+    assert accepted["canonical_analyte"] == "anti_ro_ssa"
+    assert accepted["cluster_name_original"] == "Anti-SS-A Ab (Blood)"
+    assert accepted["result_raw_original"] == "Reactive"
+    assert accepted["observation_name_original"] == "ANTI-SSA"
+    assert accepted["unit_original"] == "TODD U"
+    assert pd.isna(accepted["unit"])
+    assert pd.isna(accepted["result_numeric_exact"])
+    assert accepted["result_raw"] == "POSITIVE"
+    assert output.iloc[1:]["mapping_status"].eq("unexpected_unmapped").all()
+
+
+def test_phase2b_complement_preserves_numeric_and_source_unit():
+    raw = _raw(["2020-01-01"], "COMPLEMENT C4", "Complement C4 (Blood)", ["18"])
+    raw["Observation Name"] = "COMPLEMENT C4"
+    raw["Unit of Measure"] = "MG/DL"
+    result = btris.annotate_expected_pairs(
+        btris.normalize_lab_records(raw), _reference(("C3/C4", "Complement C4 (Blood)"))
+    ).iloc[0]
+    assert result["canonical_analyte"] == "complement_c4"
+    assert result["result_numeric_exact"] == 18
+    assert result["unit"] == "mg/dL"
+    assert result["unit_original"] == "MG/DL"
+    assert pd.isna(result["reference_low"])
+
+
+def test_phase2b_electrophoresis_preserves_distinct_component_and_units():
+    raw = _raw(["2020-01-01"], "Electrophoresis, Protein, Serum",
+               "Protein Total [Ord:  Electroph., Serum] (Blood)", ["7.5"])
+    raw["Observation Name"] = "Protein, Total"
+    raw["Unit of Measure"] = "g/dL"
+    ref = _reference((
+        "Immunofixation Electrophoresis, Serum",
+        "Protein Total [Ord:  Electroph., Serum] (Blood)",
+    ))
+    result = btris.annotate_expected_pairs(btris.normalize_lab_records(raw), ref).iloc[0]
+    assert result["canonical_analyte"] == "protein_total_electrophoresis"
+    assert result["result_numeric_exact"] == 7.5
+    assert result["unit"] == "g/dL"

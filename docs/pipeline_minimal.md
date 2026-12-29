@@ -119,3 +119,37 @@ Ejecuta los tests sintéticos con `python -m pytest`. Consulta la [validación d
 ### Reproducir sin escribir sobre una publicación
 
 Desde una copia aislada que contenga las fuentes autorizadas en las rutas anteriores y un entorno virtual activado, usa `PYTHONHASHSEED=0 MPLBACKEND=Agg python src/00_super_main.py`. Aplica la misma semilla a la referencia. Este ajuste permite una comparación controlada del orden de columnas de 09c. Antes de una publicación, confirma el orden contractual contra el snapshot autorizado y revisa el resultado de la comparación por contenido. El paso 11 lee los IDs de comparación basal como texto y asigna `False` a la bandera de baseline si el episodio basal está ausente.
+
+## Recuperación inmunológica revisada (fase 2B.1)
+
+Se mantienen los 256 pares de referencia y las ventanas clínicas. La selección
+adicional exige orden, observación, cluster y unidad explícitos, más un tipo
+de resultado compatible. Los componentes cuantitativos son C3/C4 y las
+fracciones activas de electroforesis/inmunofijación, inmunoglobulinas y
+proteínas totales con su cluster específico. No se recupera la albúmina
+electroforética porque su par aún figura como no utilizado; tampoco M-spike
+ni interpretaciones textuales, ANA histórico, títulos de RF o crioglobulinas
+IFE. Los valores sin rango no adquieren una clasificación por referencia.
+
+En SSA, SSB, Sm y RNP se recuperan únicamente tokens explícitos de positivo,
+negativo o indeterminado; no se interpretan valores numéricos históricos en
+EU ni se infiere el anticuerpo a partir del ENA Screen. Se excluyen las
+observaciones de RNP del panel histórico que no identifican inequívocamente
+el anticuerpo individual. La asignación de serología histórica es por
+identidad del anticuerpo y estado cualitativo, no una demostración de
+equivalencia de métodos/isotipos o escalas. En 20c la regla es
+CATEGORICAL_BINARY para esos resultados, nunca el umbral del ensayo destino.
+El producto de 20 conserva los campos existentes; para los registros de
+fase 2B agrega procedencia en phase2b_recovery_rule,
+observation_name_original, result_raw_original y unit_original. La unidad
+analítica de un resultado cualitativo recuperado queda nula para no inducir
+conflictos multiescala en consumidores cuantitativos; la unidad original
+permanece documentada. Las unidades cuantitativas MG/DL y G/DL recuperadas se
+normalizan en 20 sin transformar el valor. Los registros anteriores no
+cambian de interpretación ni unidad por esta regla.
+
+Validar primero 19 -> 20c -> 20 sobre salidas aisladas; comparar filas,
+semántica, valores, cobertura, cohortes y cambios de vínculo temporal.
+No regenerar 20b ni consumidores hasta revisar el QC del nuevo producto.
+La ausencia de rango, método e isotipo explícito limita la interpretación
+de resultados históricos y debe mantenerse documentada.

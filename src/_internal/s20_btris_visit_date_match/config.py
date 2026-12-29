@@ -61,6 +61,10 @@ OUTPUT_COLUMNS = [
     "unexpected_cluster_name",
     "source_protocol",
     "source_file",
+    "phase2b_recovery_rule",
+    "observation_name_original",
+    "result_raw_original",
+    "unit_original",
 ]
 UNMAPPED_AUDIT_PRIORITIES = [
     "HIGH_PRIORITY_MAP",

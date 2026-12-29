@@ -323,3 +323,37 @@ def test_recovery_uses_continuous_rule_and_source_range_only():
     assert MODULE.harmonize_labs(
         labs, rules.assign(rule_family="THRESHOLD_BINARY")
     ).iloc[0]["harmonization_status"] == "NO_RULE"
+
+
+def test_phase2b_qualitative_ignores_numeric_cutoff_and_is_idempotent():
+    labs, rules = row(
+        "THRESHOLD_BINARY",
+        **{"Order Name": "ANTI-SSA", "Observation Name": "ANTI-SSA",
+           "Cluster Name": "Anti-SS-A Ab (Blood)", "Unit of Measure": "TODD U",
+           "Observation Value": "Reactive", "Interpretation": "Negative"},
+    )
+    rules["Order Name"] = "ENA Evaluation"
+    rules["Cluster Name"] = "SS-A/Ro Ab, IgG (Blood)"
+    result = MODULE.harmonize_labs(labs, rules)
+    assert result.loc[0, "result_category"] == "POSITIVE"
+    assert result.loc[0, "rule_family"] == "CATEGORICAL_BINARY"
+    assert result.loc[0, "Observation Value Original"] == "Reactive"
+    assert result.loc[0, "Observation Value"] == "POSITIVE"
+    pd.testing.assert_frame_equal(result, MODULE.harmonize_labs(result, rules))
+    numeric = labs.assign(**{"Observation Value": "20"})
+    assert MODULE.harmonize_labs(numeric, rules).loc[0, "harmonization_status"] == "NO_RULE"
+
+
+def test_phase2b_complement_without_reference_keeps_quantitative_value():
+    labs, rules = row(
+        "CONTINUOUS_RANGE",
+        **{"Order Name": "COMPLEMENT C4", "Observation Name": "COMPLEMENT C4",
+           "Cluster Name": "Complement C4 (Blood)", "Unit of Measure": "MG/DL",
+           "Observation Value": "18", "Normal Range": ""},
+    )
+    rules["Order Name"] = "C3/C4"
+    rules["Cluster Name"] = "Complement C4 (Blood)"
+    result = MODULE.harmonize_labs(labs, rules).iloc[0]
+    assert result["Observation Value"] == "18"
+    assert result["harmonization_status"] == "UNINTERPRETABLE"
+    assert pd.isna(result["result_category"])
