@@ -762,3 +762,43 @@ def test_reviewed_cluster_alias_keeps_original_spelling():
     assert output.loc[0, "cluster_name_canonical"] == target
     assert output.loc[0, "canonical_analyte"] == "protein_total_electrophoresis"
     assert output.loc[0, "mapping_status"] == "explicit_alias"
+
+
+def test_lab_reader_isolates_population_and_preserves_text_ids(tmp_path):
+    for root, value in ((tmp_path, "7.4"), (tmp_path / "comparators", "9.1")):
+        for protocol in ("11D", "15D"):
+            directory = root / protocol
+            directory.mkdir(parents=True)
+            _raw(["2020-01-01"], values=[value]).assign(MRN="00123").to_csv(
+                directory / "lab.csv", index=False
+            )
+    labs, _, _ = btris._read_lab_files(tmp_path)
+    assert labs["result_numeric"].tolist() == [7.4, 7.4]
+    assert labs["source_protocol"].tolist() == ["11D", "15D"]
+    assert labs["patient_id"].tolist() == ["123", "123"]
+    comparators, _, _ = btris._read_lab_files(
+        tmp_path / "comparators", published_root=tmp_path / "published"
+    )
+    assert comparators["result_numeric"].tolist() == [9.1, 9.1]
+    assert comparators["source_file"].str.contains("published", regex=False).all()
+
+
+@pytest.mark.parametrize("bad_id", ["999", pd.NA])
+def test_cohort_validation_rejects_external_or_missing_ids(bad_id):
+    labs = pd.DataFrame({"patient_id": pd.Series(["123", bad_id], dtype="string")})
+    with pytest.raises(ValueError, match="Laboratory cohort mismatch"):
+        btris._validate_cohort(labs, _spine())
+
+
+def test_cohort_validation_accepts_patient_without_baseline():
+    spine = _spine().assign(clinical_baseline_episode_id=pd.NA, clinical_baseline_date=pd.NaT)
+    labs = btris.normalize_lab_records(_raw(["2020-01-01"]))
+    btris._validate_cohort(labs, spine)
+
+
+def test_row_count_validation_rejects_loss_and_multiplication():
+    before = pd.DataFrame({"x": [1, 2]})
+    for after in (before.iloc[:1], pd.concat([before, before])):
+        with pytest.raises(ValueError, match="Laboratory row count changed"):
+            btris._validate_row_count(before, after, "test")
+    btris._validate_row_count(before, before.copy(), "test")

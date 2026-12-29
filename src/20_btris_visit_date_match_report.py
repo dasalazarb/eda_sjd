@@ -105,30 +105,53 @@ def _read_lab_files(
     frames = []
     schema_frames = []
     resolution_frames = []
-    paths = root.rglob("Lab*.csv") if published_root is None else (
-        path for path in root.rglob("*.csv") if path.name.lower().startswith("lab")
-    )
-    for path in sorted(paths):
-        protocol = next(
-            (part.upper() for part in path.parts if part.upper() in {"11D", "15D"}), ""
-        )
-        dtype = None
-        if published_root is not None:
-            columns = pd.read_csv(path, nrows=0).columns
-            mrn = _resolve(columns, ["MRN", "Patient Record Number", "patient_id"])
-            dtype = {mrn: "string"} if mrn is not None else None
+    # Only the protocol directories of the requested population are inputs.
+    paths = [
+        (protocol, path)
+        for protocol in ("11D", "15D")
+        for path in sorted((root / protocol).glob("*.csv"))
+        if path.is_file() and path.name.lower().startswith("lab")
+    ]
+    for protocol, path in paths:
+        if not path.resolve().is_relative_to((root / protocol).resolve()):
+            raise ValueError("Laboratory extract resolves outside its protocol directory")
+        columns = pd.read_csv(path, nrows=0).columns
+        mrn = _resolve(columns, COLUMN_ALIASES["patient_id"])
+        dtype = {mrn: "string"} if mrn is not None else None
         raw = pd.read_csv(path, low_memory=False, dtype=dtype)
         source_file = str(published_root / path.relative_to(root) if published_root is not None else path)
         schema_frames.append(build_source_schema_qc(raw, source_file))
         resolution_frames.append(build_field_resolution_qc(raw, source_file))
-        frames.append(normalize_lab_records(raw, source_file, protocol, allow_empty=published_root is not None))
+        normalized = normalize_lab_records(raw, source_file, protocol, allow_empty=published_root is not None)
+        _validate_row_count(raw, normalized, "normalization")
+        frames.append(normalized)
     if not frames:
-        raise FileNotFoundError(f"No filtered Lab*.csv files found below {root}")
+        raise FileNotFoundError(f"No filtered Lab*.csv files found in protocol directories under {root}")
     return (
         pd.concat(frames, ignore_index=True),
         pd.concat(schema_frames, ignore_index=True),
         pd.concat(resolution_frames, ignore_index=True),
     )
+
+
+def _validate_cohort(labs: pd.DataFrame, spine: pd.DataFrame) -> None:
+    source = _resolve(spine.columns, ["patient_id", "ids__patient_record_number"])
+    if source is None:
+        raise KeyError("Clinical episode spine lacks patient_id")
+    allowed = _normalize_patient_id(spine[source]).dropna()
+    ids = labs["patient_id"]
+    missing = ids.isna()
+    outside = ~missing & ~ids.isin(allowed)
+    if missing.any() or outside.any():
+        raise ValueError(
+            f"Laboratory cohort mismatch: {int(missing.sum())} rows without ID; "
+            f"{int(outside.sum())} rows from {ids[outside].nunique()} external patients"
+        )
+
+
+def _validate_row_count(before: pd.DataFrame, after: pd.DataFrame, stage: str) -> None:
+    if len(before) != len(after):
+        raise ValueError(f"Laboratory row count changed during {stage}: {len(before)} -> {len(after)}")
 
 
 def _parse_args() -> LabConfig:
@@ -196,9 +219,15 @@ def _run(
         if patient.isna().any():
             raise ValueError("A filtered laboratory record has no authorized comparator linkage")
         labs_input["patient_id"] = patient
+    _validate_cohort(labs_input, spine)
     annotated = timed("semantic annotation", annotate_expected_pairs, labs_input, reference)
+    _validate_row_count(labs_input, annotated, "semantic annotation")
     labs, ambiguous = timed("strict temporal matching", attach_clinical_context, annotated, spine)
-    labs = timed("optional temporal recovery", recover_optional_episode_labs, labs, spine)
+    _validate_row_count(annotated, labs, "strict temporal matching")
+    recovered = timed("optional temporal recovery", recover_optional_episode_labs, labs, spine)
+    _validate_row_count(labs, recovered, "optional temporal recovery")
+    labs = recovered
+    _validate_cohort(labs, spine)
     qc_started = perf_counter()
     logger.info("Starting QC aggregation")
     coverage = build_cluster_coverage(labs, reference)
