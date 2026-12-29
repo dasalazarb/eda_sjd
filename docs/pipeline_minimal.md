@@ -31,6 +31,25 @@ permanece identificado como `NO_RULE`. No se añade una regla clínica ni se
 amplía la referencia en esta fase. Los catálogos congelados no requieren ser
 reescritos para aplicar estas correcciones.
 
+## Recuperación de componentes existentes (fase 2)
+
+La lista `RECOVERY_PAIRS` de `src/btris_lab_harmonization.py` permite
+admitir pares alternativos explícitos de orden/componente y unidades
+observadas compatibles con el par de destino. El destino debe pertenecer al
+catálogo de órdenes vigente para que el paso 19 recupere una fila. No se
+admiten paneles completos por similitud de nombre. El paso 20c mantiene la
+precedencia de reglas originales y solo permite el respaldo CONTINUOUS_RANGE
+para estos pares; interpreta el intervalo de la propia observación. El paso
+20 conserva nombres y unidades originales y asigna el analito del par
+canónico existente con `explicit_alias`.
+
+La referencia de 256 pares, los roles analíticos y las ventanas temporales no
+cambian. Se posponen ensayos especiales, serología histórica, unidades no
+revisadas y componentes sin uso analítico. Antes de regenerar 20b, comparar
+los conteos por protocolo, los aliases, la cobertura y la validez de los
+resultados con la publicación anterior. El mismo mecanismo se aplica a la
+población de comparadores mediante su ejecución independiente de 19/20c/20.
+
 ## Orden canónico
 
 `python src/00_super_main.py --list-steps` imprime el plan. `python src/00_super_main.py` lo ejecuta con el mismo intérprete y se detiene al primer error.
