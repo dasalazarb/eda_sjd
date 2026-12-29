@@ -730,3 +730,35 @@ def test_optional_recovery_repeated_records_preserves_strict_occupancy():
         "inside_episode_window", "no_episode_match", "no_episode_match",
         "no_episode_match", "no_episode_match",
     ]
+
+
+
+@pytest.mark.parametrize(("source", "target", "cluster", "analyte"), [
+    ("CRP,High Sensitivity, Comprehensive", "CRP, High Sensitivity, Comprehensive",
+     "C-Reactive Protein, High Sensitivity (Blood)", "crp_high_sensitivity"),
+    ("Vitamin D,  25-Hydroxy Total", "Vitamin D, 25 Hydroxy, Total",
+     "Vitamin D 25-Hydroxy Total (Blood)", "vitamin_d_25oh_total"),
+])
+def test_reviewed_catalog_alternative_maps_to_existing_reference(source, target, cluster, analyte):
+    output = btris.annotate_expected_pairs(
+        btris.normalize_lab_records(_raw(["2020-01-01"], source, cluster)),
+        _reference((target, cluster)),
+    )
+    assert output.loc[0, "order_name_original"] == source
+    assert output.loc[0, "order_name_canonical"] == target
+    assert output.loc[0, "canonical_analyte"] == analyte
+    assert output.loc[0, "mapping_status"] == "explicit_alias"
+
+
+def test_reviewed_cluster_alias_keeps_original_spelling():
+    order = "Immunofixation Electrophoresis, Serum"
+    source = "Protein Total [Ord: Electroph., Serum] (Blood)"
+    target = "Protein Total [Ord:  Electroph., Serum] (Blood)"
+    output = btris.annotate_expected_pairs(
+        btris.normalize_lab_records(_raw(["2020-01-01"], order, source)),
+        _reference((order, target)),
+    )
+    assert output.loc[0, "cluster_name_original"] == source
+    assert output.loc[0, "cluster_name_canonical"] == target
+    assert output.loc[0, "canonical_analyte"] == "protein_total_electrophoresis"
+    assert output.loc[0, "mapping_status"] == "explicit_alias"

@@ -266,3 +266,39 @@ def test_run_rejects_raw_inputs_through_a_symlink(
         MODULE.run(intermediate, tmp_path / "rules.xlsx", tmp_path / "qc")
     assert source.read_bytes() == original
     assert all(path.is_symlink() for path in intermediate.glob("*/Lab*.csv"))
+
+
+
+def test_reviewed_order_alias_fallback_does_not_override_exact_rule():
+    labs = pd.DataFrame({
+        "Order Name": ["AMYLASE", "Anti-CCP Ab", "Anti-CCP AB", "AMYLASE TEST"],
+        "Cluster Name": ["Amylase (Blood)", "Anti-CCP Ab (Blood)",
+                         "Anti-CCP Ab (Blood)", "Amylase (Blood)"],
+        "Observation Value": ["15", "15", "15", "15"],
+    })
+    rules = pd.DataFrame({
+        "Order Name": ["Amylase", "Anti-CCP Ab", "Anti-CCP AB"],
+        "Cluster Name": ["Amylase (Blood)", "Anti-CCP Ab (Blood)", "Anti-CCP Ab (Blood)"],
+        "rule_family": ["CONTINUOUS_RANGE", "CONTINUOUS_RANGE", "THRESHOLD_BINARY"],
+    })
+    result = MODULE.harmonize_labs(labs, rules)
+    assert result["rule_family"].iloc[:3].tolist() == [
+        "CONTINUOUS_RANGE", "CONTINUOUS_RANGE", "THRESHOLD_BINARY",
+    ]
+    assert result["harmonization_status"].iloc[3] == "NO_RULE"
+    assert result["Order Name"].tolist() == labs["Order Name"].tolist()
+    assert result["Observation Value Original"].tolist() == labs["Observation Value"].tolist()
+    assert len(result) == len(labs)
+
+
+def test_reviewed_cluster_spelling_preserves_raw_name_and_rejects_collision():
+    original = "Protein Total [Ord:  Electroph., Serum] (Blood)"
+    alternate = "Protein Total [Ord: Electroph., Serum] (Blood)"
+    labs, rules = row("CONTINUOUS_ONLY", **{"Cluster Name": original, "Observation Value": "7"})
+    rules["Cluster Name"] = alternate
+    result = MODULE.harmonize_labs(labs, rules)
+    assert result.loc[0, "rule_family"] == "CONTINUOUS_ONLY"
+    assert result.loc[0, "Cluster Name"] == original
+    duplicate = rules.assign(**{"Cluster Name": original})
+    with pytest.raises(ValueError, match="duplicate join keys"):
+        MODULE.harmonize_labs(labs, pd.concat([rules, duplicate]))

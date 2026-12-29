@@ -118,3 +118,29 @@ def test_spine_without_mrn_column_fails_clearly() -> None:
 def test_spine_with_only_missing_mrns_fails_clearly() -> None:
     with pytest.raises(ValueError, match="vacíos después de la normalización"):
         _cohort(None, float("nan"), " ")
+
+
+
+def test_catalog_expands_explicit_alternatives_without_rewriting_source(tmp_path):
+    path = tmp_path / "orders.csv"
+    pd.DataFrame({"Order Name": [
+        "Vitamin D,  25-Hydroxy Total | Vitamin D, 25 Hydroxy, Total",
+        "CRP, High Sensitivity, Comprehensive | CRP,High Sensitivity, Comprehensive",
+        "CRP,High Sensitivity, Comprehensive",
+    ]}).to_csv(path, index=False)
+    original = path.read_bytes()
+    allowed = btris_filter._load_allowed_order_names(path)
+    assert allowed == {
+        "vitamin d,  25-hydroxy total", "vitamin d, 25 hydroxy, total",
+        "crp, high sensitivity, comprehensive", "crp,high sensitivity, comprehensive",
+    }
+    assert path.read_bytes() == original
+    labs_path = tmp_path / "Lab_test.csv"
+    pd.DataFrame({"MRN": ["123", "123", "456", "123"], "Order Name": [
+        "Vitamin D, 25 Hydroxy, Total", "CRP,High Sensitivity, Comprehensive",
+        "Vitamin D, 25 Hydroxy, Total", "Vitamin D, 1,25-Dihydroxy",
+    ]}).to_csv(labs_path, index=False)
+    result, _, _ = btris_filter._filter_single_csv(labs_path, {"123"}, allowed)
+    assert result["Order Name"].tolist() == [
+        "Vitamin D, 25 Hydroxy, Total", "CRP,High Sensitivity, Comprehensive",
+    ]

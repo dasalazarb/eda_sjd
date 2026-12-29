@@ -8,6 +8,22 @@ from typing import Any, Mapping
 
 import pandas as pd
 
+# Reviewed source-name aliases only; do not infer equivalence by similarity.
+ORDER_NAME_ALIASES = {
+    "AMYLASE": "Amylase",
+    "ANA HEp-2 Substrate, IgG": "ANA Hep-2 Substrate, IgG",
+    "Anti-CCP Ab": "Anti-CCP AB",
+    "CRYOGLOBULINS": "Cryoglobulins",
+    "RHEUMATOID FACTOR": "Rheumatoid Factor",
+    "URIC ACID": "Uric Acid",
+    "CRP,High Sensitivity, Comprehensive": "CRP, High Sensitivity, Comprehensive",
+    "Vitamin D,  25-Hydroxy Total": "Vitamin D, 25 Hydroxy, Total",
+}
+CLUSTER_NAME_ALIASES = {
+    "Protein Total [Ord: Electroph., Serum] (Blood)":
+        "Protein Total [Ord:  Electroph., Serum] (Blood)",
+}
+
 POSITIVE_TOKENS = {"POSITIVE", "POS", "REACTIVE", "DETECTED", "PRESENT"}
 NEGATIVE_TOKENS = {
     "NEGATIVE",

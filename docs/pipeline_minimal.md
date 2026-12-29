@@ -14,6 +14,23 @@ Usa una copia de trabajo autorizada con Python 3.12 y las versiones de `requirem
 
 Conserva una copia inmutable y hashes de estas fuentes. Trabaja con directorios de salida nuevos o aislados. El paso 20c escribe sobre **los intermedios filtrados** y no debe apuntar al directorio raw. Usa la misma estructura de rutas en la copia para que las CLI de los productores resuelvan los mismos defaults.
 
+## Nomenclatura de laboratorios (fase 1)
+
+El paso 19 interpreta las alternativas explícitas separadas por `|` en la
+columna `Order Name`; deduplica las entradas para comparar sin modificar el
+catálogo fuente. Los pasos 20c y 20 comparten los aliases explícitos revisados
+de orden y cluster. El paso 20c conserva prioridad de la regla de la orden
+original y usa la regla de su alias únicamente si no existe coincidencia
+original. Las colisiones de claves de reglas tras corregir el nombre de
+cluster se rechazan. No se infieren equivalencias por similitud ni se cambian
+las familias de reglas o los valores originales.
+
+La referencia sigue exigiendo 256 pares; las dos alternativas de vitamina D
+pueden llegar al paso 20 aun si no tienen regla en 20c. Un registro sin regla
+permanece identificado como `NO_RULE`. No se añade una regla clínica ni se
+amplía la referencia en esta fase. Los catálogos congelados no requieren ser
+reescritos para aplicar estas correcciones.
+
 ## Orden canónico
 
 `python src/00_super_main.py --list-steps` imprime el plan. `python src/00_super_main.py` lo ejecuta con el mismo intérprete y se detiene al primer error.
