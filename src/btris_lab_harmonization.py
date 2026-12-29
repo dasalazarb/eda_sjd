@@ -24,6 +24,94 @@ CLUSTER_NAME_ALIASES = {
         "Protein Total [Ord:  Electroph., Serum] (Blood)",
 }
 
+# Recovery is restricted to explicit source pairs and reviewed unit spellings.
+# The target is an existing reference pair; the raw names and units remain unchanged.
+RECOVERY_PAIRS = {
+    ('Chem 20 Panel', 'ALT (Blood)'): ('Hepatic Panel', ('U/L',)),
+    ('Chem 20 Panel', 'AST (Blood)'): ('Hepatic Panel', ('U/L',)),
+    ('Chem 20 Panel', 'Albumin (Blood)'): ('Mineral Panel', ('g/dL',)),
+    ('Chem 20 Panel', 'Alkaline Phosphatase (Blood)'): ('Hepatic Panel', ('U/L',)),
+    ('Chem 20 Panel', 'BUN (Blood)'): ('Acute Care Panel', ('mg/dL',)),
+    ('Chem 20 Panel', 'Bilirubin Direct (Blood)'): ('Hepatic Panel', ('mg/dL',)),
+    ('Chem 20 Panel', 'Bilirubin Total (Blood)'): ('Hepatic Panel', ('mg/dL',)),
+    ('Chem 20 Panel', 'Creatine Kinase (Blood)'): ('Creatine Kinase', ('U/L',)),
+    ('Chem 20 Panel', 'Creatinine (Blood)'): ('Acute Care Panel', ('mg/dL',)),
+    ('Chem 20 Panel', 'Glucose (Blood)'): ('Acute Care Panel', ('mg/dL',)),
+    ('Chem 20 Panel', 'Lactate Dehydrogenase (LDH) (Blood)'): ('Lactate Dehydrogenase', ('U/L',)),
+    ('Chem 20 Panel', 'Magnesium (Blood)'): ('Mineral Panel', ('mmol/L',)),
+    ('Chem 20 Panel', 'Phosphorus (Blood)'): ('Mineral Panel', ('mg/dL',)),
+    ('Chem 20 Panel', 'Protein Total (Blood)'): ('Protein, Total', ('g/dL',)),
+    ('Chem 20 Panel', 'Uric Acid (Blood)'): ('Uric Acid', ('mg/dL',)),
+    ('CBC with Differential', 'Basophil % (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC with Differential', 'Basophil Abs (Blood)'): ('CBC + Diff', ('K/uL',)),
+    ('CBC with Differential', 'Eosinophil % (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC with Differential', 'Eosinophil Abs (Blood)'): ('CBC + Diff', ('K/uL',)),
+    ('CBC with Differential', 'Hematocrit (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC with Differential', 'Hemoglobin (Blood)'): ('CBC + Diff', ('g/dL',)),
+    ('CBC with Differential', 'Lymphocytes % (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC with Differential', 'Lymphocytes Abs (Blood)'): ('CBC + Diff', ('K/uL',)),
+    ('CBC with Differential', 'MCH (Blood)'): ('CBC + Diff', ('pg',)),
+    ('CBC with Differential', 'MCHC (Blood)'): ('CBC + Diff', ('g/dL',)),
+    ('CBC with Differential', 'MCV (Blood)'): ('CBC + Diff', ('fL',)),
+    ('CBC with Differential', 'MPV (Blood)'): ('CBC + Diff', ('fL',)),
+    ('CBC with Differential', 'Monocytes % (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC with Differential', 'Monocytes Abs (Blood)'): ('CBC + Diff', ('K/uL',)),
+    ('CBC with Differential', 'Neutrophil % (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC with Differential', 'Neutrophil Abs (Blood)'): ('CBC + Diff', ('K/uL',)),
+    ('CBC with Differential', 'Platelet Count (Blood)'): ('CBC + Diff', ('K/uL',)),
+    ('CBC with Differential', 'RBC (Blood)'): ('CBC + Diff', ('M/uL',)),
+    ('CBC with Differential', 'RDW (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC with Differential', 'WBC (Blood)'): ('CBC + Diff', ('K/uL',)),
+    ('CBC', 'Hematocrit (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC', 'Hemoglobin (Blood)'): ('CBC + Diff', ('g/dL',)),
+    ('CBC', 'MCH (Blood)'): ('CBC + Diff', ('pg',)),
+    ('CBC', 'MCHC (Blood)'): ('CBC + Diff', ('g/dL',)),
+    ('CBC', 'MCV (Blood)'): ('CBC + Diff', ('fL',)),
+    ('CBC', 'MPV (Blood)'): ('CBC + Diff', ('fL',)),
+    ('CBC', 'Nucleated RBC % (Blood)'): ('CBC + Diff', ('/100 WBC',)),
+    ('CBC', 'Nucleated RBC Abs (Blood)'): ('CBC + Diff', ('K/mcL', 'K/uL')),
+    ('CBC', 'Platelet Count (Blood)'): ('CBC + Diff', ('K/mcL', 'K/uL')),
+    ('CBC', 'RBC (Blood)'): ('CBC + Diff', ('M/mcL', 'M/uL')),
+    ('CBC', 'RDW (Blood)'): ('CBC + Diff', ('%',)),
+    ('CBC', 'WBC (Blood)'): ('CBC + Diff', ('K/mcL', 'K/uL')),
+    ('Acute Care', 'BUN (Blood)'): ('Acute Care Panel', ('mg/dL',)),
+    ('Acute Care', 'Creatinine (Blood)'): ('Acute Care Panel', ('mg/dL',)),
+    ('Acute Care', 'Glucose (Blood)'): ('Acute Care Panel', ('mg/dL',)),
+    ('Thyroid Panel', 'TSH (Blood)'): ('Thyroid Stimulating Hormone', ('mcIU/mL', 'uIU/mL')),
+    ('Immunoglobulins,Quant. (IgG,IgA,IgM)', 'IgA (Blood)'): ('Immunoglobulins, Quantitative', ('mg/dL',)),
+    ('Immunoglobulins,Quant. (IgG,IgA,IgM)', 'IgG (Blood)'): ('Immunoglobulins, Quantitative', ('mg/dL',)),
+    ('Immunoglobulins,Quant. (IgG,IgA,IgM)', 'IgM (Blood)'): ('Immunoglobulins, Quantitative', ('mg/dL',)),
+    ('Iron and Transferrin Serum', 'Iron % Saturation (Blood)'): ('Iron and Transferrin', ('%',)),
+    ('Iron and Transferrin Serum', 'Iron (Blood)'): ('Iron and Transferrin', ('mcg/dL',)),
+    ('Iron and Transferrin Serum', 'Transferrin (Blood)'): ('Iron and Transferrin', ('mg/dL',)),
+}
+
+def recovery_order_aliases(orders: pd.Series, clusters: pd.Series, units: pd.Series) -> pd.Series:
+    """Return the existing target order only for a reviewed pair and unit."""
+    lookup = {
+        (order, cluster, unit): target
+        for (order, cluster), (target, approved_units) in RECOVERY_PAIRS.items()
+        for unit in approved_units
+    }
+    keys = pd.Series(
+        list(zip(orders, clusters, units.astype("string").str.strip())),
+        index=orders.index,
+    )
+    return keys.map(lookup).astype("string")
+
+
+def raw_lab_units(frame: pd.DataFrame) -> pd.Series:
+    """Resolve units using the same priority as the laboratory normalizer."""
+    columns = {
+        re.sub(r"\s+", " ", str(col).replace("\ufeff", " ").strip()).casefold(): col
+        for col in frame.columns
+    }
+    for name in ("Unit", "Units", "Result Unit", "Unit of Measure"):
+        if name.casefold() in columns:
+            return frame[columns[name.casefold()]]
+    return pd.Series(pd.NA, index=frame.index, dtype="string")
+
+
 POSITIVE_TOKENS = {"POSITIVE", "POS", "REACTIVE", "DETECTED", "PRESENT"}
 NEGATIVE_TOKENS = {
     "NEGATIVE",
