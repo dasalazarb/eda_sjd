@@ -165,3 +165,24 @@ def test_recovery_admits_only_reviewed_pairs_units_and_cohort(tmp_path):
         path, {"123"}, {"unrelated"}, preserve_mrn_text=True
     )
     assert rows.empty
+
+
+def test_phase2b_admission_requires_exact_observation_unit_and_value(tmp_path):
+    path = tmp_path / "Lab.csv"
+    rows = [
+        ("123", "ANTI-SSA", "ANTI-SSA", "Anti-SS-A Ab (Blood)", "TODD U", "Positive"),
+        ("123", "ANTI-SSA", "ANTI-SSA", "Anti-SS-A Ab (Blood)", "TODD U", "20"),
+        ("123", "Anti-RNP,SM,SSA,SSB", "Anti-SmRNP Aby", "Anti-RNP Ab (Blood)", "EU", "Negative"),
+        ("123", "COMPLEMENT C3", "COMPLEMENT C3", "Complement C3 (Blood)", "MG/DL", "92"),
+        ("123", "COMPLEMENT C3", "COMPLEMENT C3", "Complement C3 (Blood)", "mg/L", "92"),
+        ("123", "COMPLEMENT C3", "COMPLEMENT C3", "Complement C3 (Blood)", "MG/DL", "<92"),
+        ("999", "COMPLEMENT C3", "COMPLEMENT C3", "Complement C3 (Blood)", "MG/DL", "92"),
+    ]
+    pd.DataFrame(rows, columns=[
+        "MRN", "Order Name", "Observation Name", "Cluster Name", "Unit of Measure", "Observation Value"
+    ]).to_csv(path, index=False)
+    filtered, _, _ = btris_filter._filter_single_csv(
+        path, {"123"}, {"ena evaluation", "c3/c4"}, preserve_mrn_text=True
+    )
+    assert filtered["Observation Value"].tolist() == ["Positive", "92"]
+    assert filtered["Order Name"].tolist() == ["ANTI-SSA", "COMPLEMENT C3"]

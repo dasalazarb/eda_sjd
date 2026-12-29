@@ -524,6 +524,14 @@ def annotate_expected_pairs(
     original_alias = out["order_name_original"].replace(ORDER_NAME_ALIASES)
     out["order_name_canonical"] = original_alias.where(recovered_order.isna(), recovered_order)
     out["cluster_name_canonical"] = out["cluster_name_original"].replace(CLUSTER_NAME_ALIASES)
+    if "_phase2b_order" in out:
+        out["order_name_canonical"] = out["order_name_canonical"].where(
+            out["_phase2b_order"].isna(), out["_phase2b_order"]
+        )
+        out["cluster_name_canonical"] = out["cluster_name_canonical"].where(
+            out["_phase2b_cluster"].isna(), out["_phase2b_cluster"]
+        )
+        out = out.drop(columns=["_phase2b_order", "_phase2b_cluster"])
     metadata = reference[
         [
             "order_name",

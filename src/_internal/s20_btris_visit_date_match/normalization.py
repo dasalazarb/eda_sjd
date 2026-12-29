@@ -9,6 +9,7 @@ from typing import Iterable
 import pandas as pd
 
 from .config import COLUMN_ALIASES, PRESERVED_METADATA
+from btris_lab_harmonization import phase2b_recovery
 
 
 def _norm(value: object) -> str:
@@ -240,7 +241,31 @@ def normalize_lab_records(
     if missing:
         raise KeyError(f"Lab extract lacks required fields: {missing}")
     out["patient_id"] = _normalize_patient_id(out["patient_id"])
+    phase2b = phase2b_recovery(raw)
+    recovered = phase2b["target_order"].notna()
+    qualitative = phase2b["rule"].eq("CATEGORICAL_BINARY").fillna(False)
+    out["_phase2b_order"] = phase2b["target_order"]
+    out["_phase2b_cluster"] = phase2b["target_cluster"]
+    out["phase2b_recovery_rule"] = phase2b["rule"]
+    out["unit_original"] = out["unit"].where(recovered).astype("string")
+    original_result = _resolve(raw.columns, ["Observation Value Original", "Observation Value"])
+    original_observation = _resolve(raw.columns, ["Observation Name"])
+    out["result_raw_original"] = (
+        raw[original_result].where(recovered).astype("string") if original_result else pd.NA
+    )
+    out["observation_name_original"] = (
+        raw[original_observation].where(recovered).astype("string") if original_observation else pd.NA
+    )
+    # A qualitative state has no analytical measurement unit. Keep the source
+    # unit separately so legacy EU/TODD U cannot invalidate quantitative U
+    # results in downstream multi-unit comparisons.
+    out["unit"] = out["unit"].mask(qualitative)
+    quantitative = recovered & ~qualitative
+    out.loc[quantitative, "unit"] = out.loc[quantitative, "unit"].replace(
+        {"MG/DL": "mg/dL", "G/DL": "g/dL"}
+    )
     out["result_raw"] = out["result_raw"].astype("string")
+    out.loc[qualitative, "result_raw"] = phase2b.loc[qualitative, "category"]
     parsed_results = out["result_raw"].map(parse_numeric_result)
     out["result_numeric_exact"] = pd.to_numeric(
         parsed_results.map(lambda result: result.exact), errors="coerce"

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from btris_lab_harmonization import recovery_order_aliases, raw_lab_units
+from btris_lab_harmonization import recovery_order_aliases, raw_lab_units, phase2b_recovery
 
 from common import (
     ANALYTIC_DIR,
@@ -270,6 +270,8 @@ def _filter_single_csv(
                 filtered[order_col], filtered[cluster_col], raw_lab_units(filtered)
             )
             admitted |= recovered_order.str.strip().str.lower().isin(allowed_orders)
+        phase2b = phase2b_recovery(filtered)
+        admitted |= phase2b["target_order"].str.lower().isin(allowed_orders)
         filtered = filtered.loc[admitted].copy()
 
     row_counts = Counter(filtered["_mrn_normalized"].tolist())

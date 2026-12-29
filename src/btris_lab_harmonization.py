@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -138,6 +139,141 @@ def normalize_qualitative(value: Any) -> str:
     if pd.isna(value):
         return ""
     return re.sub(r"\s+", " ", str(value).strip()).upper()
+
+
+
+# Phase 2B.1: exact source order, observation, cluster and unit, followed by
+# a value-type gate. No implicit assay or panel equivalence.
+def _phase2b_rules() -> dict:
+    rules = {}
+
+    def add(order, observations, cluster, units, target_order, target_cluster, family):
+        for observation in observations:
+            for unit in units:
+                rules[(order, observation, cluster, unit)] = (
+                    target_order, target_cluster, family
+                )
+
+    for n in (3, 4):
+        cluster = f"Complement C{n} (Blood)"
+        for order, unit in ((f"COMPLEMENT C{n}", "MG/DL"), (f"C{n} Complement", "mg/dL")):
+            add(order, (order,), cluster, (unit,), "C3/C4", cluster, "CONTINUOUS_RANGE")
+
+    target = "Immunofixation Electrophoresis, Serum"
+    components = {
+        "Alpha 1 Globulin (Blood)": ("Alpha 1", "Alpha 1 Globulin"),
+        "Alpha 2 Globulin (Blood)": ("Alpha 2", "Alpha 2 Globulin"),
+        "Beta Globulin (Blood)": ("Beta Globulin",),
+        "Gamma Globulin (Blood)": ("Gamma", "Gamma Globulin"),
+        "Protein Total (Blood)": ("Protein, Total",),
+    }
+    for order in ("Electrophoresis, Protein, Serum", "Immunofix(IFE), Serum", "Protein Electro.,Serum"):
+        for cluster, observations in components.items():
+            add(order, observations, cluster, ("g/dL",), target, cluster, "CONTINUOUS_RANGE")
+    for cluster, observation in (
+        ("Beta 1 (Blood)", "Beta 1"), ("Beta 2 (Blood)", "Beta 2"),
+        ("Protein Total [Ord:  Electroph., Serum] (Blood)", "Protein, Total"),
+    ):
+        add("Electrophoresis, Protein, Serum", (observation,), cluster, ("g/dL",),
+            target, cluster, "CONTINUOUS_RANGE")
+    for letter in ("A", "G", "M"):
+        cluster = f"Ig{letter} (Blood)"
+        add("Immunofix(IFE), Serum", (f"IG {letter}, Serum",), cluster, ("mg/dL",),
+            target, cluster, "CONTINUOUS_RANGE")
+    for label, cluster in (
+        ("GLOBULIN ALPHA 1", "Alpha 1 Globulin (Blood)"),
+        ("GLOBULIN ALPHA 2", "Alpha 2 Globulin (Blood)"),
+        ("GLOBULIN BETA", "Beta Globulin (Blood)"),
+        ("GLOBULIN GAMMA", "Gamma Globulin (Blood)"),
+    ):
+        add(label, (label,), cluster, ("G/DL",), target, cluster, "CONTINUOUS_RANGE")
+
+    for name, source_cluster, target_cluster, observations in (
+        ("ANTI-SSA", "Anti-SS-A Ab (Blood)", "SS-A/Ro Ab, IgG (Blood)",
+         ('Anti-Sjogren"s sy.A', "Anti-Sjogren`s Sy.A")),
+        ("ANTI-SSB", "Anti-SS-B Ab (Blood)", "SS-B/La Ab, IgG (Blood)",
+         ('Anti-Sjogren"s sy.B', "Anti-Sjogren`s Sy.B")),
+        ("ANTI-SM", "Anti-Sm Ab (Blood)", "Sm Ab, IgG (Blood)",
+         ("Anti-Smith(SM) AB", "Anti-Smith(Sm) AB")),
+        ("ANTI-RNP", "Anti-RNP Ab (Blood)", "RNP Ab, IgG (Blood)", ()),
+    ):
+        add(name, (name,), source_cluster, ("", "TODD U"), "ENA Evaluation",
+            target_cluster, "CATEGORICAL_BINARY")
+        # Do not admit mixed Sm/RNP or ambiguous RNP panel observations.
+        if observations:
+            for observation, unit in zip(observations, ("EU", "")):
+                add("Anti-RNP,SM,SSA,SSB", (observation,), source_cluster, (unit,),
+                    "ENA Evaluation", target_cluster, "CATEGORICAL_BINARY")
+    for suffix, source_cluster, target_cluster in (
+        ("A", "Anti-SS-A Ab (Blood)", "SS-A/Ro Ab, IgG (Blood)"),
+        ("B", "Anti-SS-B Ab (Blood)", "SS-B/La Ab, IgG (Blood)"),
+    ):
+        order = f"Anti-Sjogren's Sy.{suffix}"
+        add(order, (order,), source_cluster, ("",), "ENA Evaluation", target_cluster,
+            "CATEGORICAL_BINARY")
+    add("Anti-Smith(Sm) AB", ("Anti-Smith(Sm) AB",), "Anti-Sm Ab (Blood)", ("",),
+        "ENA Evaluation", "Sm Ab, IgG (Blood)", "CATEGORICAL_BINARY")
+    return rules
+
+
+PHASE2B_RULES = _phase2b_rules()
+_PHASE2B_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def phase2b_recovery(frame: pd.DataFrame) -> pd.DataFrame:
+    """Return approved target pair, rule and explicit category for raw rows.
+
+    The original observation value is used on reruns. Unsupported values,
+    missing evidence and unreviewed source combinations return null targets.
+    """
+    columns = {
+        re.sub(r"\s+", " ", str(col).replace("\ufeff", "").strip()).casefold(): col
+        for col in frame.columns
+    }
+
+    def column(*names):
+        for name in names:
+            if name.casefold() in columns:
+                return frame[columns[name.casefold()]]
+        return pd.Series(pd.NA, index=frame.index, dtype="string")
+
+    orders = column("Order Name")
+    observations = column("Observation Name")
+    clusters = column("Cluster Name")
+    values = column("Observation Value Original", "Observation Value")
+    units = raw_lab_units(frame).astype("string").fillna("").str.strip()
+    result = pd.DataFrame(
+        pd.NA, index=frame.index,
+        columns=["target_order", "target_cluster", "rule", "category"],
+        dtype="string",
+    )
+    candidates = orders.isin({key[0] for key in PHASE2B_RULES})
+    for index, order, observation, cluster, unit, value in zip(
+        frame.index[candidates], orders[candidates], observations[candidates],
+        clusters[candidates], units[candidates], values[candidates],
+    ):
+        if pd.isna(observation) or pd.isna(cluster) or pd.isna(value):
+            continue
+        target = PHASE2B_RULES.get((order, observation, cluster, unit))
+        if target is None:
+            continue
+        category = pd.NA
+        if target[2] == "CONTINUOUS_RANGE":
+            text = str(value).strip()
+            if not _PHASE2B_NUMBER.fullmatch(text) or not math.isfinite(float(text)):
+                continue
+        else:
+            token = normalize_qualitative(value)
+            if token in POSITIVE_TOKENS:
+                category = "POSITIVE"
+            elif token in NEGATIVE_TOKENS:
+                category = "NEGATIVE"
+            elif token in INDETERMINATE_TOKENS:
+                category = "INDETERMINATE"
+            else:
+                continue
+        result.loc[index] = (*target, category)
+    return result
 
 
 def _number(value: Any) -> float | None:

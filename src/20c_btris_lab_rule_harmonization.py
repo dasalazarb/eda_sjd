@@ -19,6 +19,7 @@ from btris_lab_harmonization import (
     CLUSTER_NAME_ALIASES,
     ORDER_NAME_ALIASES,
     recovery_order_aliases,
+    phase2b_recovery,
     raw_lab_units,
     HarmonizedResult,
     interpret_categorical_binary,
@@ -217,8 +218,23 @@ def harmonize_labs(labs: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     fallback = lookup.reindex(alias_keys).reset_index(drop=True)
     # Alternative numeric panels must not inherit threshold or special assay rules.
     fallback = fallback.where(recovery.reset_index(drop=True).isna() | fallback.eq("CONTINUOUS_RANGE"))
+    phase2b = phase2b_recovery(working).reset_index(drop=True)
+    phase2b_keys = pd.MultiIndex.from_arrays(
+        [phase2b["target_order"], phase2b["target_cluster"]]
+    )
+    phase2b_target_rules = lookup.reindex(phase2b_keys).reset_index(drop=True)
+    # Numeric recovery requires the target's continuous rule. Explicit
+    # qualitative recovery intentionally does not inherit its numeric cutoff.
+    approved = (
+        phase2b["rule"].eq("CONTINUOUS_RANGE") & phase2b_target_rules.eq("CONTINUOUS_RANGE")
+    ) | (
+        phase2b["rule"].eq("CATEGORICAL_BINARY") & phase2b_target_rules.eq("THRESHOLD_BINARY")
+    )
+    if (phase2b["rule"].notna() & ~approved.fillna(False)).any():
+        raise ValueError("Phase 2B recovery target missing its approved rule family")
+    reviewed = phase2b["rule"].where(approved)
     merged = working.reset_index(drop=True)
-    merged["rule_family"] = exact.combine_first(fallback)
+    merged["rule_family"] = exact.combine_first(fallback).where(reviewed.isna(), reviewed)
     if len(merged) != len(labs):
         raise RuntimeError("Rule merge changed the number of laboratory rows")
 
@@ -237,7 +253,10 @@ def harmonize_labs(labs: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
         invalid = pd.Series(False, index=merged.index)
     eligible = ~(no_rule | special | excluded | continuous_only | invalid)
 
-    for index, result in merged.loc[eligible].apply(_dispatch, axis=1).items():
+    explicit = eligible & reviewed.eq("CATEGORICAL_BINARY").fillna(False)
+    merged.loc[explicit, "result_category"] = phase2b.loc[explicit, "category"]
+    merged.loc[explicit, "harmonization_source"] = "raw_qualitative_result"
+    for index, result in merged.loc[eligible & ~explicit].apply(_dispatch, axis=1).items():
         merged.at[index, "result_category"] = result.category
         merged.at[index, "harmonization_source"] = result.source
 
