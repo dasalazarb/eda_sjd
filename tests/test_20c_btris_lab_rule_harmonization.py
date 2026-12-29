@@ -302,3 +302,24 @@ def test_reviewed_cluster_spelling_preserves_raw_name_and_rejects_collision():
     duplicate = rules.assign(**{"Cluster Name": original})
     with pytest.raises(ValueError, match="duplicate join keys"):
         MODULE.harmonize_labs(labs, pd.concat([rules, duplicate]))
+
+
+def test_recovery_uses_continuous_rule_and_source_range_only():
+    labs, rules = row(
+        "CONTINUOUS_RANGE",
+        **{"Order Name": "Chem 20 Panel", "Cluster Name": "Creatinine (Blood)",
+           "Observation Value": "1.4", "Unit of Measure": "mg/dL"},
+        result_numeric_exact=1.4, reference_low=0.5, reference_high=1.1,
+    )
+    rules["Order Name"] = "Acute Care Panel"
+    rules["Cluster Name"] = "Creatinine (Blood)"
+    output = MODULE.harmonize_labs(labs, rules).iloc[0]
+    assert output["Order Name"] == "Chem 20 Panel"
+    assert output["Observation Value"] == "1.4"
+    assert output["result_category"] == "HIGH"
+    assert MODULE.harmonize_labs(
+        labs.assign(**{"Unit of Measure": "unreviewed"}), rules
+    ).iloc[0]["harmonization_status"] == "NO_RULE"
+    assert MODULE.harmonize_labs(
+        labs, rules.assign(rule_family="THRESHOLD_BINARY")
+    ).iloc[0]["harmonization_status"] == "NO_RULE"
