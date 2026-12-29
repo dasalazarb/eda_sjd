@@ -802,3 +802,18 @@ def test_row_count_validation_rejects_loss_and_multiplication():
         with pytest.raises(ValueError, match="Laboratory row count changed"):
             btris._validate_row_count(before, after, "test")
     btris._validate_row_count(before, before.copy(), "test")
+
+
+def test_recovered_pair_preserves_raw_and_existing_analyte():
+    raw = _raw(["2020-01-01"], "Chem 20 Panel", "Creatinine (Blood)")
+    raw["Unit of Measure"] = "mg/dL"
+    ref = _reference(("Acute Care Panel", "Creatinine (Blood)"))
+    result = btris.annotate_expected_pairs(btris.normalize_lab_records(raw), ref).iloc[0]
+    assert result["order_name_original"] == "Chem 20 Panel"
+    assert result["order_name_canonical"] == "Acute Care Panel"
+    assert result["canonical_analyte"] == "creatinine"
+    assert result["mapping_status"] == "explicit_alias"
+    assert result["unit"] == "mg/dL"
+    raw["Unit of Measure"] = "unreviewed"
+    result = btris.annotate_expected_pairs(btris.normalize_lab_records(raw), ref).iloc[0]
+    assert result["mapping_status"] == "unexpected_unmapped"
