@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from btris_lab_harmonization import recovery_order_aliases, raw_lab_units
+
 from common import (
     ANALYTIC_DIR,
     INTERMEDIATE_DIR,
@@ -257,7 +259,18 @@ def _filter_single_csv(
                 f"El archivo Lab {file_path} no contiene la columna 'Order Name'."
             ) from exc
         normalized_orders = filtered[order_col].astype("string").str.strip().str.lower()
-        filtered = filtered.loc[normalized_orders.isin(allowed_orders)].copy()
+        admitted = normalized_orders.isin(allowed_orders)
+        # Admit only reviewed components, not every row from an alternative panel.
+        try:
+            cluster_col = _resolve_column_name(filtered.columns, "Cluster Name")
+        except KeyError:
+            cluster_col = None
+        if cluster_col is not None:
+            recovered_order = recovery_order_aliases(
+                filtered[order_col], filtered[cluster_col], raw_lab_units(filtered)
+            )
+            admitted |= recovered_order.str.strip().str.lower().isin(allowed_orders)
+        filtered = filtered.loc[admitted].copy()
 
     row_counts = Counter(filtered["_mrn_normalized"].tolist())
     metrics: dict[str, object] = {
