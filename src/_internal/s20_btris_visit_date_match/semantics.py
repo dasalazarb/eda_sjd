@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from btris_lab_harmonization import CLUSTER_NAME_ALIASES, ORDER_NAME_ALIASES
+from btris_lab_harmonization import CLUSTER_NAME_ALIASES, ORDER_NAME_ALIASES, recovery_order_aliases, raw_lab_units
 
 from .config import EXPECTED_PAIR_COUNT
 from .normalization import _resolve
@@ -518,7 +518,11 @@ def annotate_expected_pairs(
     out = labs.copy()
     out["order_name_original"] = out["order_name"]
     out["cluster_name_original"] = out["cluster_name"]
-    out["order_name_canonical"] = out["order_name_original"].replace(ORDER_NAME_ALIASES)
+    recovered_order = recovery_order_aliases(
+        out["order_name_original"], out["cluster_name_original"], raw_lab_units(out)
+    )
+    original_alias = out["order_name_original"].replace(ORDER_NAME_ALIASES)
+    out["order_name_canonical"] = original_alias.where(recovered_order.isna(), recovered_order)
     out["cluster_name_canonical"] = out["cluster_name_original"].replace(CLUSTER_NAME_ALIASES)
     metadata = reference[
         [
@@ -555,6 +559,7 @@ def annotate_expected_pairs(
     matched = out.pop("_merge").eq("both")
     alias_used = (
         out["order_name_original"].isin(ORDER_NAME_ALIASES)
+        | out["order_name_canonical"].ne(out["order_name_original"]).fillna(False)
         | out["cluster_name_original"].isin(CLUSTER_NAME_ALIASES)
     )
     out["mapping_status"] = "unexpected_unmapped"

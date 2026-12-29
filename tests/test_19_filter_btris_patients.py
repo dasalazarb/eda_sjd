@@ -144,3 +144,24 @@ def test_catalog_expands_explicit_alternatives_without_rewriting_source(tmp_path
     assert result["Order Name"].tolist() == [
         "Vitamin D, 25 Hydroxy, Total", "CRP,High Sensitivity, Comprehensive",
     ]
+
+
+def test_recovery_admits_only_reviewed_pairs_units_and_cohort(tmp_path):
+    path = tmp_path / "Lab.csv"
+    pd.DataFrame({
+        "MRN": ["123", "123", "123", "999", "123", "123"],
+        "Order Name": ["Chem 20 Panel"] * 5 + ["Acute Care Panel"],
+        "Cluster Name": ["Creatinine (Blood)", "Sodium (Blood)",
+                         "Creatinine (Blood)", "Creatinine (Blood)",
+                         "Creatinine (Blood)", "Sodium (Blood)"],
+        "Unit of Measure": ["mg/dL", "mmol/L", "mmol/L", "mg/dL", "", "mmol/L"],
+    }).to_csv(path, index=False)
+    rows, metrics, _ = btris_filter._filter_single_csv(
+        path, {"123"}, {"acute care panel"}, preserve_mrn_text=True
+    )
+    assert rows["Order Name"].tolist() == ["Chem 20 Panel", "Acute Care Panel"]
+    assert metrics["rows_output"] == 2
+    rows, _, _ = btris_filter._filter_single_csv(
+        path, {"123"}, {"unrelated"}, preserve_mrn_text=True
+    )
+    assert rows.empty
