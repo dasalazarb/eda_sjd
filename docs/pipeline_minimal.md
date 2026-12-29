@@ -131,7 +131,7 @@ electroforética porque su par aún figura como no utilizado; tampoco M-spike
 ni interpretaciones textuales, ANA histórico, títulos de RF o crioglobulinas
 IFE. Los valores sin rango no adquieren una clasificación por referencia.
 
-En SSA, SSB, Sm y RNP se recuperan únicamente tokens explícitos de positivo,
+En fase 2B.1, en SSA, SSB, Sm y RNP se recuperaron únicamente tokens explícitos de positivo,
 negativo o indeterminado; no se interpretan valores numéricos históricos en
 EU ni se infiere el anticuerpo a partir del ENA Screen. Se excluyen las
 observaciones de RNP del panel histórico que no identifican inequívocamente
@@ -153,3 +153,47 @@ semántica, valores, cobertura, cohortes y cambios de vínculo temporal.
 No regenerar 20b ni consumidores hasta revisar el QC del nuevo producto.
 La ausencia de rango, método e isotipo explícito limita la interpretación
 de resultados históricos y debe mantenerse documentada.
+
+### Fase 2B.2: recuperación histórica y trazabilidad
+
+La regla compartida de 19, 20c y 20 incorpora exclusivamente las combinaciones
+revisadas de orden, observación, cluster, unidad y, cuando aplica, referencia:
+
+- `SCRN NEG` se interpreta como negativo solo para las cuatro órdenes
+  individuales ANTI-RNP, ANTI-SM, ANTI-SSA y ANTI-SSB con unidad vacía y
+  observación homónima; no se agrega como un token global.
+- ANA Screen histórico con EU y rango 0–0.9: se conserva el resultado numérico
+  exacto o censurado sin inferir positividad a partir del intervalo bilateral.
+  Un negativo explícito se conserva como categoría.
+- Anti-JO-1 Antibody, Jo 1 Ab, IgG, U y referencia <1 con etiqueta negativa:
+  se conserva la evidencia numérica/censurada y se reutiliza el marco de
+  interpretación del ensayo destino, sin imputar el límite.
+- Para SSA, SSB y Sm del panel histórico Anti-RNP,SM,SSA,SSB, únicamente
+  con los nombres y clusters exactos revisados, EU y referencia 0–19,
+  se deriva el estado <20 negativo, 20–25 indeterminado, >25 positivo.
+  Un intervalo censurado debe estar completamente dentro de una categoría
+  para recibir un estado definitivo; de lo contrario es indeterminado.
+  No se aplica este umbral al ANA, RNP, otros paneles o unidades.
+
+La regla EU es una adjudicación analítica **inferida de la literatura**, no
+una confirmación del kit histórico ni una equivalencia de isotipos/métodos.
+Burbelo et al. (2009), [doi:10.1080/08916930902911738](https://doi.org/10.1080/08916930902911738),
+documenta 0–19 EU para SSA/SSB; la tabla de interpretación
+[Bio-Rad Q-754 ENA Plus Screen](https://www.bio-rad.com/webroot/web/pdf/cdg/literature/Q-754_ENA_Screen.pdf)
+documenta la zona limítrofe 20–25 EU, pero corresponde a un ensayo de screening,
+no a una identificación del kit de cada registro histórico. La aplicación a
+SSA/SSB/Sm es una decisión de investigación conservadora revisable. No usar
+como diagnóstico clínico. El campo `phase2b_recovery_rule=HISTORICAL_ENA_EU`
+identifica estos estados y permite excluirlos en una sensibilidad. No se
+fusionan valores EU con U: se conserva el valor y operador original en
+`result_raw_original`, y la unidad original en `unit_original` (la unidad y
+el valor numérico analíticos de la categoría quedan nulos).
+
+El QC agregado `20_lab_recovery_evidence_qc.csv` permite auditar cada fuente,
+analito, regla y perfil sin exportar resultados individuales. Verificar en
+una copia aislada los 249251 registros previos sin cambios, la admisión
+estimada de hasta 1171 registros adicionales (471 revisados y 700 candidatos
+EU), los estados inferidos, el número de pacientes y el enlace temporal.
+No publicar ni regenerar 20b antes de revisar esta comparación.
+Continúan fuera las interpretaciones IFE, M-spike, títulos/patrones no
+documentados, ENA Screen separado, RNP ambiguo y textos no adjudicados.

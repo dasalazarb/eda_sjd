@@ -213,11 +213,45 @@ def _phase2b_rules() -> dict:
             "CATEGORICAL_BINARY")
     add("Anti-Smith(Sm) AB", ("Anti-Smith(Sm) AB",), "Anti-Sm Ab (Blood)", ("",),
         "ENA Evaluation", "Sm Ab, IgG (Blood)", "CATEGORICAL_BINARY")
+    # Phase 2B.2: matching historical ANA screen and Jo-1 source assays.
+    add("Anti-nuclear abs Screen", ("Anti-nuclear abs Screen",),
+        "Antinuclear Antibody (ANA) (Blood)", ("EU",),
+        "Anti-Nuclear Antibody", "Antinuclear Antibody (ANA) (Blood)", "THRESHOLD_BINARY")
+    add("Anti-JO-1 Antibody", ("Jo 1 Ab, IgG",), "Jo 1 Ab, IgG (Blood)", ("U",),
+        "ENA Evaluation", "Jo 1 Ab, IgG (Blood)", "THRESHOLD_BINARY")
     return rules
 
 
 PHASE2B_RULES = _phase2b_rules()
 _PHASE2B_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+# These thresholds are literature-based, not a verified historical kit ID.
+# Burbelo et al. (2009), doi:10.1080/08916930902911738;
+# Bio-Rad Q-754 ENA Plus Screen, interpretation table (EU).
+_EU_REFERENCE = re.compile(r"0(?:\.0+)?\s*[-–]\s*19(?:\.0+)?")
+_ANA_REFERENCE = re.compile(r"0(?:\.0+)?\s*[-–]\s*0\.90*")
+_JO1_REFERENCE = re.compile(r"<\s*1(?:\.0+)?(?:\s*\(?\s*NEGATIVE\s*\)?)?", re.I)
+_CENSORED_NUMBER = re.compile(r"(<=|>=|<|>)?\s*(" + _PHASE2B_NUMBER.pattern + r")")
+
+
+def _historical_number(value: Any) -> tuple[str | None, float] | None:
+    match = _CENSORED_NUMBER.fullmatch(str(value).strip())
+    if match is None:
+        return None
+    number = float(match.group(2))
+    return (match.group(1), number) if math.isfinite(number) and number >= 0 else None
+
+
+def _historical_ena_eu_category(operator: str | None, number: float) -> str:
+    """Literature-inferred category; preserve uncertainty for censored intervals."""
+    if operator is None:
+        return "NEGATIVE" if number < 20 else "POSITIVE" if number > 25 else "INDETERMINATE"
+    if operator in ("<", "<=") and (number < 20 or (operator == "<" and number == 20)):
+        return "NEGATIVE"
+    if operator in (">", ">=") and (number > 25 or (operator == ">" and number == 25)):
+        return "POSITIVE"
+    return "INDETERMINATE"
 
 
 def phase2b_recovery(frame: pd.DataFrame) -> pd.DataFrame:
@@ -241,6 +275,7 @@ def phase2b_recovery(frame: pd.DataFrame) -> pd.DataFrame:
     observations = column("Observation Name")
     clusters = column("Cluster Name")
     values = column("Observation Value Original", "Observation Value")
+    references = column("Normal Range", "Reference Range", "Reference Interval")
     units = raw_lab_units(frame).astype("string").fillna("").str.strip()
     result = pd.DataFrame(
         pd.NA, index=frame.index,
@@ -248,9 +283,9 @@ def phase2b_recovery(frame: pd.DataFrame) -> pd.DataFrame:
         dtype="string",
     )
     candidates = orders.isin({key[0] for key in PHASE2B_RULES})
-    for index, order, observation, cluster, unit, value in zip(
+    for index, order, observation, cluster, unit, value, reference in zip(
         frame.index[candidates], orders[candidates], observations[candidates],
-        clusters[candidates], units[candidates], values[candidates],
+        clusters[candidates], units[candidates], values[candidates], references[candidates],
     ):
         if pd.isna(observation) or pd.isna(cluster) or pd.isna(value):
             continue
@@ -258,21 +293,41 @@ def phase2b_recovery(frame: pd.DataFrame) -> pd.DataFrame:
         if target is None:
             continue
         category = pd.NA
-        if target[2] == "CONTINUOUS_RANGE":
+        reference_text = "" if pd.isna(reference) else str(reference).strip()
+        token = normalize_qualitative(value)
+        family = target[2]
+        if family == "THRESHOLD_BINARY":
+            is_ana = order == "Anti-nuclear abs Screen"
+            reference_pattern = _ANA_REFERENCE if is_ana else _JO1_REFERENCE
+            if not reference_pattern.fullmatch(reference_text):
+                continue
+            if is_ana and token in NEGATIVE_TOKENS:
+                family, category = "CATEGORICAL_BINARY", "NEGATIVE"
+            elif _historical_number(value) is None:
+                continue
+        elif family == "CONTINUOUS_RANGE":
             text = str(value).strip()
             if not _PHASE2B_NUMBER.fullmatch(text) or not math.isfinite(float(text)):
                 continue
         else:
-            token = normalize_qualitative(value)
             if token in POSITIVE_TOKENS:
                 category = "POSITIVE"
             elif token in NEGATIVE_TOKENS:
                 category = "NEGATIVE"
             elif token in INDETERMINATE_TOKENS:
                 category = "INDETERMINATE"
+            elif (token == "SCRN NEG" and unit == "" and order == observation
+                  and order in {"ANTI-SSA", "ANTI-SSB", "ANTI-SM", "ANTI-RNP"}):
+                family, category = "SCREEN_NEGATIVE_BINARY", "NEGATIVE"
+            elif (order == "Anti-RNP,SM,SSA,SSB" and unit == "EU"
+                  and _EU_REFERENCE.fullmatch(reference_text)):
+                numeric = _historical_number(value)
+                if numeric is None:
+                    continue
+                family, category = "HISTORICAL_ENA_EU", _historical_ena_eu_category(*numeric)
             else:
                 continue
-        result.loc[index] = (*target, category)
+        result.loc[index] = (target[0], target[1], family, category)
     return result
 
 

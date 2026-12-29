@@ -867,3 +867,40 @@ def test_phase2b_electrophoresis_preserves_distinct_component_and_units():
     assert result["canonical_analyte"] == "protein_total_electrophoresis"
     assert result["result_numeric_exact"] == 7.5
     assert result["unit"] == "g/dL"
+
+
+@pytest.mark.parametrize(("observation", "cluster", "target", "analyte"), [
+    ('Anti-Sjogren"s sy.A', "Anti-SS-A Ab (Blood)", "SS-A/Ro Ab, IgG (Blood)", "anti_ro_ssa"),
+    ('Anti-Sjogren"s sy.B', "Anti-SS-B Ab (Blood)", "SS-B/La Ab, IgG (Blood)", "anti_la_ssb"),
+    ("Anti-Smith(SM) AB", "Anti-Sm Ab (Blood)", "Sm Ab, IgG (Blood)", "anti_sm"),
+])
+def test_phase2b2_eu_category_retains_original_without_mixing_units(observation, cluster, target, analyte):
+    raw = _raw(["2020-01-01", "2020-01-02"], "Anti-RNP,SM,SSA,SSB", cluster,
+               ["POSITIVE", "INDETERMINATE"])
+    raw["Observation Name"] = observation
+    raw["Observation Value Original"] = [">25", ">19"]
+    raw["Unit of Measure"] = "EU"
+    raw["Normal Range"] = "0-19"
+    out = btris.annotate_expected_pairs(btris.normalize_lab_records(raw), _reference(("ENA Evaluation", target)))
+    assert out["canonical_analyte"].eq(analyte).all()
+    assert out["phase2b_recovery_rule"].eq("HISTORICAL_ENA_EU").all()
+    assert out["result_raw"].tolist() == ["POSITIVE", "INDETERMINATE"]
+    assert out["result_raw_original"].tolist() == [">25", ">19"]
+    assert out["unit_original"].eq("EU").all()
+    assert out["unit"].isna().all()
+    assert out["result_numeric_exact"].isna().all()
+    assert out["result_numeric_bound"].isna().all()
+
+
+def test_phase2b2_jo1_retains_censored_bound():
+    raw = _raw(["2020-01-01"], "Anti-JO-1 Antibody", "Jo 1 Ab, IgG (Blood)", ["<1"])
+    raw["Observation Name"] = "Jo 1 Ab, IgG"
+    raw["Unit of Measure"] = "U"
+    raw["Normal Range"] = "<1 NEGATIVE"
+    out = btris.annotate_expected_pairs(
+        btris.normalize_lab_records(raw), _reference(("ENA Evaluation", "Jo 1 Ab, IgG (Blood)"))
+    ).iloc[0]
+    assert out["canonical_analyte"] == "anti_jo1"
+    assert out["result_operator"] == "<"
+    assert out["result_numeric_bound"] == 1
+    assert pd.isna(out["result_numeric_exact"])

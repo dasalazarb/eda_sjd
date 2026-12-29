@@ -228,13 +228,17 @@ def harmonize_labs(labs: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     approved = (
         phase2b["rule"].eq("CONTINUOUS_RANGE") & phase2b_target_rules.eq("CONTINUOUS_RANGE")
     ) | (
-        phase2b["rule"].eq("CATEGORICAL_BINARY") & phase2b_target_rules.eq("THRESHOLD_BINARY")
+        phase2b["rule"].isin(["CATEGORICAL_BINARY", "SCREEN_NEGATIVE_BINARY", "HISTORICAL_ENA_EU", "THRESHOLD_BINARY"]) & phase2b_target_rules.eq("THRESHOLD_BINARY")
     )
     if (phase2b["rule"].notna() & ~approved.fillna(False)).any():
         raise ValueError("Phase 2B recovery target missing its approved rule family")
     reviewed = phase2b["rule"].where(approved)
     merged = working.reset_index(drop=True)
-    merged["rule_family"] = exact.combine_first(fallback).where(reviewed.isna(), reviewed)
+    reviewed_family = reviewed.replace({
+        "SCREEN_NEGATIVE_BINARY": "CATEGORICAL_BINARY",
+        "HISTORICAL_ENA_EU": "CATEGORICAL_BINARY",
+    })
+    merged["rule_family"] = exact.combine_first(fallback).where(reviewed.isna(), reviewed_family)
     if len(merged) != len(labs):
         raise RuntimeError("Rule merge changed the number of laboratory rows")
 
@@ -253,9 +257,11 @@ def harmonize_labs(labs: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
         invalid = pd.Series(False, index=merged.index)
     eligible = ~(no_rule | special | excluded | continuous_only | invalid)
 
-    explicit = eligible & reviewed.eq("CATEGORICAL_BINARY").fillna(False)
+    explicit = eligible & reviewed_family.eq("CATEGORICAL_BINARY").fillna(False)
     merged.loc[explicit, "result_category"] = phase2b.loc[explicit, "category"]
     merged.loc[explicit, "harmonization_source"] = "raw_qualitative_result"
+    merged.loc[explicit & reviewed.eq("HISTORICAL_ENA_EU").fillna(False),
+               "harmonization_source"] = "literature_inferred_historical_eu"
     for index, result in merged.loc[eligible & ~explicit].apply(_dispatch, axis=1).items():
         merged.at[index, "result_category"] = result.category
         merged.at[index, "harmonization_source"] = result.source
@@ -264,7 +270,7 @@ def harmonize_labs(labs: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     replace_family = merged["rule_family"].isin(
         ["THRESHOLD_BINARY", "CATEGORICAL_BINARY", "CATEGORICAL_MULTICLASS"]
     )
-    replace = interpreted & replace_family
+    replace = interpreted & replace_family & ~reviewed.eq("THRESHOLD_BINARY").fillna(False)
     merged.loc[replace, "Observation Value"] = merged.loc[replace, "result_category"]
     merged.loc[interpreted, "harmonization_status"] = "HARMONIZED"
     merged.loc[continuous_only, "harmonization_status"] = "PRESERVED_CONTINUOUS"

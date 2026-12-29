@@ -243,7 +243,9 @@ def normalize_lab_records(
     out["patient_id"] = _normalize_patient_id(out["patient_id"])
     phase2b = phase2b_recovery(raw)
     recovered = phase2b["target_order"].notna()
-    qualitative = phase2b["rule"].eq("CATEGORICAL_BINARY").fillna(False)
+    qualitative = phase2b["rule"].isin([
+        "CATEGORICAL_BINARY", "SCREEN_NEGATIVE_BINARY", "HISTORICAL_ENA_EU"
+    ])
     out["_phase2b_order"] = phase2b["target_order"]
     out["_phase2b_cluster"] = phase2b["target_cluster"]
     out["phase2b_recovery_rule"] = phase2b["rule"]

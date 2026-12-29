@@ -242,6 +242,21 @@ def _run(
     normal_range_token_qc = build_core_normal_range_token_qc(labs)
     reference_parse_qc = build_core_reference_range_parse_qc(labs)
     result_range_qc = build_core_result_range_relation_qc(labs)
+    # Aggregate only: separate literature-inferred historical ENA states from
+    # source-reported categories and never export individual raw results.
+    recovery = labs.loc[labs["phase2b_recovery_rule"].notna(), [
+        "source_protocol", "order_name_original", "canonical_analyte",
+        "phase2b_recovery_rule", "result_raw", "patient_id",
+    ]].copy()
+    recovery["result_profile"] = recovery["result_raw"].where(
+        recovery["result_raw"].isin(["POSITIVE", "NEGATIVE", "INDETERMINATE"]),
+        "NUMERIC_OR_CENSORED",
+    )
+    recovery_qc = recovery.groupby([
+        "source_protocol", "order_name_original", "canonical_analyte",
+        "phase2b_recovery_rule", "result_profile",
+    ], dropna=False).agg(n_records=("patient_id", "size"),
+                        n_patients=("patient_id", "nunique")).reset_index()
     timings["QC aggregation"] = round(perf_counter() - qc_started, 3)
     logger.info("QC aggregation finished after %.3f s", timings["QC aggregation"])
     publication_started = perf_counter()
@@ -259,6 +274,7 @@ def _run(
         write_frame(normal_range_token_qc, config.report_dir / "20_core_normal_range_token_qc.csv", batch=files)
         write_frame(reference_parse_qc, config.report_dir / "20_core_reference_range_parse_qc.csv", batch=files)
         write_frame(result_range_qc, config.report_dir / "20_core_result_range_relation_qc.csv", batch=files)
+        write_frame(recovery_qc, config.report_dir / "20_lab_recovery_evidence_qc.csv", batch=files)
         write_frame(alias_qc, config.report_dir / "20_lab_alias_mapping_qc.csv", batch=files)
         write_frame(semantic_qc, config.report_dir / "20_lab_semantic_mapping_qc.csv", batch=files)
         write_frame(semantic_status_summary, config.report_dir / "20_lab_semantic_mapping_status_summary.csv", batch=files)
