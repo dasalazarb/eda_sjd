@@ -18,6 +18,8 @@ import pandas as pd
 from btris_lab_harmonization import (
     CLUSTER_NAME_ALIASES,
     ORDER_NAME_ALIASES,
+    recovery_order_aliases,
+    raw_lab_units,
     HarmonizedResult,
     interpret_categorical_binary,
     interpret_continuous_range,
@@ -205,12 +207,16 @@ def harmonize_labs(labs: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     lookup = lookup.set_index(JOIN_COLUMNS)["rule_family"]
     cluster_keys = working["Cluster Name"].replace(CLUSTER_NAME_ALIASES)
     exact_keys = pd.MultiIndex.from_arrays([working["Order Name"], cluster_keys])
-    alias_keys = pd.MultiIndex.from_arrays([
-        working["Order Name"].replace(ORDER_NAME_ALIASES),
-        cluster_keys,
-    ])
+    recovery = recovery_order_aliases(
+        working["Order Name"], working["Cluster Name"], raw_lab_units(working)
+    )
+    original_alias = working["Order Name"].replace(ORDER_NAME_ALIASES)
+    alias_orders = original_alias.where(recovery.isna(), recovery)
+    alias_keys = pd.MultiIndex.from_arrays([alias_orders, cluster_keys])
     exact = lookup.reindex(exact_keys).reset_index(drop=True)
     fallback = lookup.reindex(alias_keys).reset_index(drop=True)
+    # Alternative numeric panels must not inherit threshold or special assay rules.
+    fallback = fallback.where(recovery.reset_index(drop=True).isna() | fallback.eq("CONTINUOUS_RANGE"))
     merged = working.reset_index(drop=True)
     merged["rule_family"] = exact.combine_first(fallback)
     if len(merged) != len(labs):
