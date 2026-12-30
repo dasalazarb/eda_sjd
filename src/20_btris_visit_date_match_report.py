@@ -38,6 +38,11 @@ from _internal.s20_btris_visit_date_match.config import (
     QUALITATIVE_QC_ANALYTES as QUALITATIVE_QC_ANALYTES,
     UNMAPPED_AUDIT_PRIORITIES as UNMAPPED_AUDIT_PRIORITIES,
 )
+from _internal.s20_btris_visit_date_match.deduplication import (
+    IDENTITY_COLUMN,
+    deduplicate_protocol_records,
+    read_identity,
+)
 from _internal.s20_btris_visit_date_match.matching import (
     attach_clinical_context,
     recover_optional_episode_labs,
@@ -124,6 +129,10 @@ def _read_lab_files(
         resolution_frames.append(build_field_resolution_qc(raw, source_file))
         normalized = normalize_lab_records(raw, source_file, protocol, allow_empty=published_root is not None)
         _validate_row_count(raw, normalized, "normalization")
+        identities = read_identity(path, columns)
+        if not identities.empty and len(identities) != len(normalized):
+            raise ValueError("Original identity row count differs from normalized extract")
+        normalized[IDENTITY_COLUMN] = identities.reindex(normalized.index)
         frames.append(normalized)
     if not frames:
         raise FileNotFoundError(f"No filtered Lab*.csv files found in protocol directories under {root}")
@@ -220,8 +229,11 @@ def _run(
             raise ValueError("A filtered laboratory record has no authorized comparator linkage")
         labs_input["patient_id"] = patient
     _validate_cohort(labs_input, spine)
-    annotated = timed("semantic annotation", annotate_expected_pairs, labs_input, reference)
-    _validate_row_count(labs_input, annotated, "semantic annotation")
+    unique_labs, duplication_qc = timed(
+        "cross-protocol reconciliation", deduplicate_protocol_records, labs_input
+    )
+    annotated = timed("semantic annotation", annotate_expected_pairs, unique_labs, reference)
+    _validate_row_count(unique_labs, annotated, "semantic annotation")
     labs, ambiguous = timed("strict temporal matching", attach_clinical_context, annotated, spine)
     _validate_row_count(annotated, labs, "strict temporal matching")
     recovered = timed("optional temporal recovery", recover_optional_episode_labs, labs, spine)
@@ -266,6 +278,7 @@ def _run(
             [column for column in OUTPUT_COLUMNS if column in labs.columns]
             + [column for column in PRESERVED_METADATA if column in labs.columns]
         ], config.output_path, "datasets", format="parquet", batch=files)
+        write_frame(duplication_qc, config.report_dir / "20_cross_protocol_deduplication_qc.csv", batch=files)
         write_frame(coverage, config.report_dir / "20_lab_cluster_coverage.csv", batch=files)
         write_frame(schema_qc, config.report_dir / "20_btris_source_schema_qc.csv", batch=files)
         write_frame(field_resolution_qc, config.report_dir / "20_btris_field_resolution_qc.csv", batch=files)
@@ -345,6 +358,8 @@ def _run(
                         ~labs["has_clinical_baseline"], "patient_id"
                     ].nunique(),
                     "n_lab_rows_input": len(labs_input),
+                    "n_cross_protocol_copies_removed": len(labs_input) - len(unique_labs),
+                    "n_lab_rows_unique": len(unique_labs),
                     "n_lab_rows_valid": int(labs["result_valid_for_analysis"].sum()),
                     "n_lab_rows_invalid": int((~labs["result_valid_for_analysis"]).sum()),
                     "n_expected_order_cluster_pairs_found": int(

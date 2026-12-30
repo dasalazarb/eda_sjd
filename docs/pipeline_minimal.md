@@ -197,3 +197,36 @@ EU), los estados inferidos, el número de pacientes y el enlace temporal.
 No publicar ni regenerar 20b antes de revisar esta comparación.
 Continúan fuera las interpretaciones IFE, M-spike, títulos/patrones no
 documentados, ENA Screen separado, RNP ambiguo y textos no adjudicados.
+
+### Cross-protocol laboratory reconciliation (Step 20)
+
+The filtered and harmonized CSVs remain unmodified. Step 20 reconciles
+11D/15D observations before semantic annotation and episode matching. Matching
+requires original patient, order ID, order and observation names, cluster,
+collection/specimen datetime (not date alone), original observation value and
+the current observation value. All available clinical source columns (including
+units, reference ranges, comments, notes, status, assay, observation ID when
+available and other clinical metadata) must agree exactly, as must the
+clinical column schema and every normalized clinical field. No fuzzy matching
+or within-protocol deduplication is performed. Missing required evidence and
+discordant pairs remain separate.
+
+Pair multiplicities are reconciled one-to-one. For each confirmed pair, the
+11D record is the deterministic representative (not a preference for a more
+valid assay). Existing scalar `source_protocol` and `source_file` retain their
+meaning for the representative. `source_protocols` records both memberships
+(`11D|15D`), `duplicate_source_file` records the second source, and
+`source_record_count` is 2 for a pair and 1 otherwise. Unpaired rows retain
+their original source. Sum of source record counts equals the input row count.
+The patient set is unchanged. Source-schema QC still describes the original
+inputs; analytic counts describe the reconciled observations.
+
+The aggregate `20_cross_protocol_deduplication_qc.csv` reports input and
+eligible counts, exact source pairs, normalized disagreements, confirmed pairs,
+patients and output counts. Identity keys, original results and patient
+identifiers are not exported by this reconciliation QC. The observed overlap
+is not a predetermined removal target. Validate on isolated outputs by
+re-expanding each confirmed pair using its second source and comparing the
+complete historical row multiset before replacing the canonical dataset.
+Review Step 20b again after acceptance; no baseline selection logic changes
+are included here.

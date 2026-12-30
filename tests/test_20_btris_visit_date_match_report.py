@@ -904,3 +904,91 @@ def test_phase2b2_jo1_retains_censored_bound():
     assert out["result_operator"] == "<"
     assert out["result_numeric_bound"] == 1
     assert pd.isna(out["result_numeric_exact"])
+
+
+def _identity_raw(n=1):
+    return _raw(["2020-01-01 08:30:00"] * n).assign(**{
+        "Order ID": "0071",
+        "Observation Name": "C4",
+        "Observation Value Original": "7.4",
+        "Observation Comment": "synthetic",
+        "Observation Note": "",
+        "Unit of Measure": "mg/dL",
+        "Normal Range": "10-40",
+    })
+
+
+def _reconcile(tmp_path, left, right):
+    for protocol, frame in (("11D", left), ("15D", right)):
+        directory = tmp_path / protocol
+        directory.mkdir(parents=True)
+        frame.to_csv(directory / "Lab.csv", index=False)
+    labs, _, _ = btris._read_lab_files(tmp_path)
+    return btris.deduplicate_protocol_records(labs)
+
+
+def test_cross_protocol_reconciliation_preserves_multiplicity(tmp_path):
+    out, qc = _reconcile(tmp_path, _identity_raw(3), _identity_raw(2))
+    assert len(out) == 3
+    assert out["source_record_count"].tolist() == [2, 2, 1]
+    assert out["source_protocols"].tolist() == ["11D|15D", "11D|15D", "11D"]
+    assert out.loc[:1, "duplicate_source_file"].str.contains("15D").all()
+    assert out.loc[2:, "duplicate_source_file"].isna().all()
+    assert qc.loc[0, "n_confirmed_pairs"] == 2
+    assert qc.loc[0, "n_source_records_represented"] == 5
+
+
+@pytest.mark.parametrize("field,value", [
+    ("MRN", "00234"),
+    ("Order ID", "0072"),
+    ("Collected Date Time", "2020-01-01 08:31:00"),
+    ("Observation Name", "Alternate C4"),
+    ("Observation Value Original", "7.5"),
+    ("Observation Value", "7.5"),
+    ("Unit of Measure", "g/L"),
+    ("Normal Range", "5-20"),
+    ("Observation Comment", "different"),
+    ("Observation Note", "different"),
+    ("Result Status", "Cancelled"),
+])
+def test_cross_protocol_reconciliation_keeps_different_evidence(tmp_path, field, value):
+    out, qc = _reconcile(tmp_path, _identity_raw(), _identity_raw().assign(**{field: value}))
+    assert len(out) == 2
+    assert qc.loc[0, "n_confirmed_pairs"] == 0
+
+
+@pytest.mark.parametrize("field", ["Order ID", "Observation Name", "Observation Value Original", "Observation Note"])
+def test_cross_protocol_reconciliation_requires_matching_schema(tmp_path, field):
+    out, qc = _reconcile(tmp_path, _identity_raw(), _identity_raw().drop(columns=field))
+    assert len(out) == 2
+    assert qc.loc[0, "n_confirmed_pairs"] == 0
+
+
+def test_cross_protocol_reconciliation_does_not_match_date_only(tmp_path):
+    frame = _identity_raw().assign(**{"Collected Date Time": "2020-01-01"})
+    out, qc = _reconcile(tmp_path, frame, frame)
+    assert len(out) == 2
+    assert qc.loc[0, "n_confirmed_pairs"] == 0
+
+
+def test_cross_protocol_normalized_disagreement_preserves_both_rows(tmp_path):
+    for protocol in ("11D", "15D"):
+        directory = tmp_path / protocol
+        directory.mkdir()
+        _identity_raw().to_csv(directory / "Lab.csv", index=False)
+    labs, _, _ = btris._read_lab_files(tmp_path)
+    labs.loc[1, "result_numeric"] = 8.4
+    out, qc = btris.deduplicate_protocol_records(labs)
+    assert len(out) == 2
+    assert qc.loc[0, "n_exact_raw_pairs"] == 1
+    assert qc.loc[0, "n_pairs_normalized_disagreement"] == 1
+
+
+def test_cross_protocol_reconciliation_provenance_survives_episode_link(tmp_path):
+    out, _ = _reconcile(tmp_path, _identity_raw(), _identity_raw())
+    annotated = btris.annotate_expected_pairs(out, _reference(("C3/C4", "Complement C4 (Blood)")))
+    linked, _ = btris.attach_clinical_context(annotated, _spine())
+    assert len(linked) == 1
+    assert linked.loc[0, "source_protocols"] == "11D|15D"
+    assert linked.loc[0, "source_record_count"] == 2
+    assert linked.loc[0, "matched_clinical_episode_id"] == "e1"
